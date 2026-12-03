@@ -1,0 +1,13 @@
+{
+    "autodeskProduct": "Fusion360",
+    "type": "addin",
+    "id": "Athanor",
+    "author": "Danecca Ltd",
+    "description": {
+        "": "Petrify, Say Mass, Supplant and Proliferate: assembly tools for Fusion"
+    },
+    "version": "1.0.0",
+    "runOnStartup": true,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}

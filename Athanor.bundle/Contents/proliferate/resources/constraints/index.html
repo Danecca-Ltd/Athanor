@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Proliferate</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Consolas, sans-serif;
+  font-size: 12px; background: #1e1e1e; color: #d4d4d4;
+  display: flex; flex-direction: column; user-select: none;
+}
+#header {
+  background: #252526; border-bottom: 1px solid #3c3c3c; padding: 0 14px;
+  display: flex; align-items: center; gap: 14px; flex-shrink: 0; height: 36px;
+}
+#header h1 { font-size: 11px; font-weight: 700; color: #cc1111; letter-spacing: 0.15em; white-space: nowrap; }
+.hdr-sep  { color: #3c3c3c; font-size: 14px; }
+.hdr-chip { font-size: 11px; color: #858585; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hdr-chip strong { color: #9cdcfe; font-weight: 500; }
+
+#pick-banner {
+  display: none; background: #2d2a0a; border-bottom: 1px solid #8a6e00; color: #dcdcaa;
+  font-size: 12px; padding: 8px 14px; flex-shrink: 0; line-height: 1.4;
+}
+#pick-banner.visible { display: block; }
+#pick-banner kbd {
+  font: inherit; font-weight: 700; border: 1px solid #8a6e00; border-radius: 3px; padding: 0 5px; background: #3d3608;
+}
+body.picking #scroll button, body.picking #footer button, body.picking #copies th { pointer-events: none; opacity: 0.45; }
+
+#scroll { flex: 1; overflow-y: auto; overflow-x: auto; }
+.section-title {
+  background: #2d2d2d; border-bottom: 2px solid #007acc; color: #858585;
+  font-size: 10px; font-weight: 600; letter-spacing: 0.05em; padding: 4px 14px;
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px;
+}
+.section-title .spacer { flex: 1; }
+.hint { color: #6a6a6a; font-size: 11px; font-style: italic; padding: 10px 14px; }
+
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: 4px 6px; font-size: 11px; vertical-align: middle; white-space: nowrap; text-align: left; }
+tbody tr { border-bottom: 1px solid #2a2a2a; }
+
+tr.set-header td {
+  background: #272727; color: #9cdcfe; font-weight: 600;
+  border-top: 2px solid #3c3c3c; padding-left: 14px;
+}
+tr.sub-row td:first-child { padding-left: 24px; border-left: 2px solid #264f78; }
+tr.sub-row:hover { background: #2a2a2a; cursor: pointer; }
+tr.sub-row.varies td.sub-name { color: #dcdcaa; }
+.sub-type  { color: #858585; font-size: 10px; }
+.sub-other { color: #9d9d9d; overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+
+.seg { display: inline-flex; border: 1px solid #555; border-radius: 3px; overflow: hidden; }
+.seg button {
+  font: inherit; font-size: 10px; padding: 1px 8px; border: 0; cursor: pointer;
+  background: #3c3c3c; color: #858585;
+}
+.seg button.on.c { background: #264f78; color: #fff; }
+.seg button.on.v { background: #5c3a00; color: #dcdcaa; }
+
+#copies th {
+  background: #252526; color: #858585; font-size: 10px; font-weight: 600;
+  border-bottom: 1px solid #3c3c3c; position: sticky; top: 22px; z-index: 4;
+}
+#copies th.sub-col { color: #dcdcaa; cursor: pointer; }
+#copies th.sub-col:hover { color: #fff; background: #37373d; }
+#copies td.num { color: #858585; width: 28px; text-align: right; }
+#copies tr.complete td.num { color: #4ec9b0; }
+
+.cell-btn {
+  font: inherit; font-size: 10px; padding: 1px 7px; border-radius: 3px; cursor: pointer;
+  border: 1px solid #555; background: #3c3c3c; color: #9cdcfe; max-width: 170px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+}
+.cell-btn.empty { background: #007acc; color: #fff; border-color: #007acc; }
+.cell-btn.filled { color: #4ec9b0; border-color: rgba(78,201,176,0.4); background: rgba(78,201,176,0.08); }
+.cell-btn.picking { background: #2d2a0a; color: #dcdcaa; border-color: #8a6e00; }
+.sim-btn {
+  font: inherit; font-size: 10px; font-weight: 400; padding: 0 6px; margin-left: 6px; border-radius: 3px;
+  cursor: pointer; border: 1px solid #8a6e00; background: #3d3608; color: #dcdcaa;
+}
+.sim-btn:hover { background: #5c4d0a; color: #fff; }
+.x-btn, .flip-btn, .del-btn {
+  font: inherit; font-size: 10px; padding: 1px 5px; border-radius: 3px; cursor: pointer;
+  border: 1px solid #555; background: #3c3c3c; color: #858585; margin-left: 2px;
+}
+.flip-btn.on { background: #5c3a00; color: #dcdcaa; border-color: #8a6e00; }
+.x-btn:hover, .del-btn:hover { color: #f48771; }
+
+.tool-btn {
+  font: inherit; font-size: 10px; padding: 1px 8px; border-radius: 3px; cursor: pointer;
+  border: 1px solid #555; background: #3c3c3c; color: #9cdcfe;
+}
+.tool-btn:hover { background: #505050; }
+.tool-btn:disabled { color: #555; border-color: #3c3c3c; cursor: default; background: #333; }
+
+#footer {
+  background: #252526; border-top: 1px solid #3c3c3c; padding: 6px 14px;
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap;
+}
+#status-msg { font-size: 11px; color: #858585; flex: 1 1 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#preview-badge { font-size: 10px; color: #858585; }
+#preview-badge.current { color: #4ec9b0; }
+#preview-badge.stale { color: #dcdcaa; }
+.main-btn {
+  border-radius: 3px; padding: 3px 12px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 500;
+  border: 1px solid #555; background: #3c3c3c; color: #d4d4d4; white-space: nowrap;
+}
+.main-btn.primary { background: #007acc; border-color: #007acc; color: #fff; }
+.main-btn:disabled { background: #333; border-color: #3c3c3c; color: #555; cursor: default; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #1e1e1e; }
+::-webkit-scrollbar-thumb { background: #424242; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<div id="header">
+  <h1>PROLIFERATE</h1>
+  <span class="hdr-sep">|</span>
+  <div class="hdr-chip">Source: <strong id="hdr-src">&#8212;</strong></div>
+</div>
+
+<div id="pick-banner">
+  &#9654; <span id="pick-what">Picking</span> &#8212; click it in the viewport.<br>
+  Press <kbd>Esc</kbd> in the viewport when you're done picking. The buttons here wait until then.
+</div>
+
+<div id="scroll">
+  <div class="section-title">CONSTRAINTS <span class="spacer"></span>
+    <span style="font-weight:400">Constant = same for every copy &middot; Varies = pick per copy</span></div>
+  <table><tbody id="subs-body"><tr><td class="hint">Waiting for Fusion&#8230;</td></tr></tbody></table>
+
+  <div class="section-title">COPIES <span class="spacer"></span>
+    <button class="tool-btn" id="pick-all-btn" title="Start at the first empty cell and pick down its column; Esc stops">Pick &#9654;</button>
+    <button class="tool-btn" id="add-row-btn">+ Copy</button>
+  </div>
+  <div id="copies-wrap"></div>
+</div>
+
+<div id="footer">
+  <span id="status-msg"></span>
+  <span id="preview-badge"></span>
+  <button class="main-btn" id="clear-btn" disabled>Clear preview</button>
+  <button class="main-btn" id="preview-btn" disabled title="Builds every complete copy. Can be slow for many copies.">Preview</button>
+  <button class="main-btn primary" id="create-btn" disabled>Create copies</button>
+</div>
+
+<script>
+(function () {
+'use strict';
+
+var state = { source: '', subs: [], rows: [], picking: null, preview: null };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function send(action, data) {
+  try { adsk.fusionSendData(action, JSON.stringify(data || {})); } catch (e) {}
+}
+function setStatus(msg) { document.getElementById('status-msg').textContent = msg || ''; }
+function varying() { return state.subs.filter(function (s) { return s.varies; }); }
+function completeCount() { return state.rows.filter(function (r) { return r.complete; }).length; }
+
+function renderSubs() {
+  var body = document.getElementById('subs-body');
+  if (!state.subs.length) {
+    body.innerHTML = '<tr><td class="hint">No constraints on this component reference other components.</td></tr>';
+    return;
+  }
+  var html = '', lastSet = null;
+  state.subs.forEach(function (s) {
+    if (s.set_name !== lastSet) {
+      lastSet = s.set_name;
+      html += '<tr class="set-header"><td colspan="4">' + esc(s.set_name) + '</td></tr>';
+    }
+    html += '<tr class="sub-row' + (s.varies ? ' varies' : '') + '" data-sub="' + esc(s.id) + '">' +
+      '<td class="sub-name">' + esc(s.name) + ' <span class="sub-type">' + esc(s.type) + '</span></td>' +
+      '<td class="sub-other">&#8594; ' + esc(s.other) + '</td>' +
+      '<td style="text-align:right"><span class="seg">' +
+        '<button class="c' + (s.varies ? '' : ' on') + '" data-act="const" data-sub="' + esc(s.id) + '">Constant</button>' +
+        '<button class="v' + (s.varies ? ' on' : '') + '" data-act="vary" data-sub="' + esc(s.id) + '">Varies</button>' +
+      '</span></td></tr>';
+  });
+  body.innerHTML = html;
+}
+
+function renderCopies() {
+  var wrap = document.getElementById('copies-wrap');
+  var vs = varying();
+  document.getElementById('pick-all-btn').disabled = !vs.length;
+  document.getElementById('add-row-btn').disabled = !vs.length;
+  if (!vs.length) {
+    wrap.innerHTML = '<div class="hint">Mark at least one constraint as Varies, then click its column header and ' +
+      'click each copy\'s reference in the viewport (Esc stops), or click &#8776; Similar to find them all.</div>';
+    return;
+  }
+  var head = '<tr><th>#</th>';
+  vs.forEach(function (s) {
+    s.slots.forEach(function (slot, k) {
+      head += '<th class="sub-col" data-act="col" data-sub="' + esc(s.id) + '" data-slot="' + k +
+        '" title="Click, then click each copy\'s ' + esc(slot) + ' in the viewport. Esc stops.">&#9654; ' +
+        esc(s.name) + ': ' + esc(slot) +
+        ' <button class="sim-btn" data-act="similar" data-sub="' + esc(s.id) + '" data-slot="' + k +
+        '" title="Find every unused ' + esc(slot) + ' like the original and fill this column. ' +
+        'Remove the ones you don\'t want with &#215;.">&#8776; Similar</button></th>';
+    });
+    head += '<th title="Flip this constraint for this copy">Flip</th>';
+  });
+  head += '<th></th></tr>';
+
+  var rows = '';
+  state.rows.forEach(function (r, ri) {
+    rows += '<tr class="' + (r.complete ? 'complete' : '') + '"><td class="num">' + (ri + 1) + '</td>';
+    vs.forEach(function (s) {
+      var cells = r.cells[s.id] || [];
+      s.slots.forEach(function (slot, k) {
+        var label = cells[k];
+        var p = state.picking;
+        var picking = p && p.row === ri && p.sub === s.id && p.slot === k;
+        var cls = picking ? 'picking' : (label ? 'filled' : 'empty');
+        var text = picking ? 'Picking&#8230;' : (label ? esc(label) : 'Pick');
+        rows += '<td><button class="cell-btn ' + cls + '" data-act="pick" data-row="' + ri +
+          '" data-sub="' + esc(s.id) + '" data-slot="' + k + '" title="' + (label ? esc(label) + ' &#8212; click to re-pick' : 'Pick ' + esc(slot)) + '">' +
+          text + '</button>' +
+          (label && !picking ? '<button class="x-btn" data-act="clear" data-row="' + ri + '" data-sub="' + esc(s.id) +
+            '" data-slot="' + k + '" title="Clear">&#215;</button>' : '') + '</td>';
+      });
+      var fl = !!(r.flips || {})[s.id];
+      rows += '<td><button class="flip-btn' + (fl ? ' on' : '') + '" data-act="flip" data-row="' + ri +
+        '" data-sub="' + esc(s.id) + '">&#8645;</button></td>';
+    });
+    rows += '<td><button class="del-btn" data-act="del" data-row="' + ri + '" title="Remove this copy">&#10005;</button></td></tr>';
+  });
+  wrap.innerHTML = '<table id="copies"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+}
+
+function renderFooter() {
+  var n = completeCount();
+  document.getElementById('preview-btn').disabled = n === 0;
+  document.getElementById('create-btn').disabled = n === 0;
+  document.getElementById('create-btn').textContent = n ? 'Create ' + n + ' cop' + (n === 1 ? 'y' : 'ies') : 'Create copies';
+  document.getElementById('clear-btn').disabled = !state.preview;
+  var badge = document.getElementById('preview-badge');
+  if (state.preview) {
+    badge.textContent = 'Preview: ' + state.preview.count + (state.preview.current ? '' : ' (out of date)');
+    badge.className = state.preview.current ? 'current' : 'stale';
+  } else {
+    badge.textContent = '';
+    badge.className = '';
+  }
+}
+
+function renderPicking() {
+  var p = state.picking;
+  document.body.classList.toggle('picking', !!p);
+  document.getElementById('pick-banner').classList.toggle('visible', !!p);
+  if (p && p.sub != null) {
+    var s = state.subs.filter(function (x) { return x.id === p.sub; })[0];
+    document.getElementById('pick-what').textContent =
+      'Copy ' + (p.row + 1) + (s ? ': ' + s.name + ' ' + (s.slots[p.slot] || '') : '');
+  } else {
+    document.getElementById('pick-what').textContent = 'Picking';
+  }
+}
+
+function renderAll() {
+  renderPicking();
+  document.getElementById('hdr-src').textContent = state.source || '—';
+  renderSubs();
+  renderCopies();
+  renderFooter();
+}
+
+function beginPicking() {
+  state.picking = {};
+  renderPicking();
+}
+
+document.addEventListener('click', function (ev) {
+  if (state.picking) return;   // Fusion holds palette events until the viewport pick ends
+  var b = ev.target.closest('[data-act]');
+  if (!b) {
+    var row = ev.target.closest('tr.sub-row');
+    if (row) send('highlight', { sub: row.dataset.sub });
+    return;
+  }
+  var d = b.dataset;
+  switch (d.act) {
+    case 'const': send('set_varies', { sub: d.sub, varies: false }); break;
+    case 'vary':  send('set_varies', { sub: d.sub, varies: true }); break;
+    case 'pick':  beginPicking(); send('start_pick', { row: +d.row, sub: d.sub, slot: +d.slot }); break;
+    case 'col':   beginPicking(); send('pick_column', { sub: d.sub, slot: +d.slot }); break;
+    case 'similar': setStatus('Looking for similar references…'); send('similar', { sub: d.sub, slot: +d.slot }); break;
+    case 'clear': send('clear_cell', { row: +d.row, sub: d.sub, slot: +d.slot }); break;
+    case 'flip':  send('toggle_flip', { row: +d.row, sub: d.sub }); break;
+    case 'del':   send('delete_row', { row: +d.row }); break;
+  }
+});
+document.getElementById('add-row-btn').addEventListener('click', function () {
+  if (!state.picking) send('add_row');
+});
+document.getElementById('pick-all-btn').addEventListener('click', function () {
+  if (state.picking) return;
+  beginPicking(); send('pick_next');
+});
+document.getElementById('preview-btn').addEventListener('click', function () {
+  if (state.picking) return;
+  setStatus('Building preview…'); send('preview');
+});
+document.getElementById('clear-btn').addEventListener('click', function () {
+  if (!state.picking) send('clear_preview');
+});
+document.getElementById('create-btn').addEventListener('click', function () {
+  if (state.picking) return;
+  this.disabled = true; setStatus('Creating copies…'); send('create');
+});
+
+window.fusionJavaScriptHandler = {
+  handle: function (action, dataStr) {
+    var data = {};
+    try { data = JSON.parse(dataStr || '{}'); } catch (e) {}
+    if (action === 'data') {
+      state.source  = data.source || '';
+      state.subs    = data.subs || [];
+      state.rows    = data.rows || [];
+      state.picking = data.picking || null;
+      state.preview = data.preview || null;
+      renderAll();
+    } else if (action === 'status') {
+      setStatus(data.message || '');
+    }
+    return 'OK';
+  }
+};
+
+var readySent = false;
+function sendReady() {
+  if (readySent) return;
+  try { adsk.fusionSendData('ready', '{}'); readySent = true; } catch (e) {}
+}
+sendReady();
+setTimeout(sendReady, 150);
+setTimeout(sendReady, 500);
+setTimeout(sendReady, 1200);
+})();
+</script>
+</body>
+</html>
