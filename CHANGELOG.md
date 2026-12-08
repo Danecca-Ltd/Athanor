@@ -15,6 +15,13 @@
 - Proliferate (Duplicate With Constraints): copies can attach to earlier copies (pick on an
   earlier copy's preview). Picking goes copy by copy, each finished copy is previewed straight
   away so the next one can attach to it, and Preview/Create only rebuild what changed.
+- Proliferate (Duplicate With Constraints): a copy Fusion can't solve is reported as a problem
+  and picking stops, instead of the copy being placed somewhere wrong. If another constraint set
+  in the design is already in conflict (which blocks new ones too), the message names it.
+- Supplant finds joints and constraints on sub-components inside the original, and accepts
+  picks on the replacement's sub-components.
+- Supplant: clear a single pick or all picks, and closing the panel without executing removes
+  the preview and puts the replacement back where it was.
 
 ## [v1.0.0] - 2026-12-03 - First release
 

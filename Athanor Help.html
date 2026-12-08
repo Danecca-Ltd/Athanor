@@ -96,10 +96,13 @@ its source parts hidden), Petrify fills that body's cavities in place and keeps 
   <li>A panel lists every joint and constraint on the original. Click a row to highlight its geometry on the original.</li>
   <li>Click <b>Pick</b> on a row, then click the matching face or edge on the replacement in the viewport.
       Press <b>Esc</b> to cancel a pick.</li>
-  <li>Use the preview toggle to check the result as you go. Angle constraints are carried across too.</li>
+  <li>Use the preview toggle to check the result as you go. Angle constraints are carried across too.
+      Click <b>&#10005;</b> on a matched row to clear that pick, or <b>Clear all</b> to start over.</li>
   <li>When every row is matched, click <b>Execute Supplant</b>. Joints and constraints are rebuilt on the replacement and the original is removed.</li>
 </ol>
-<p>The whole replacement is one undo step: one Undo restores the original assembly.</p>
+<p>Joints and constraints on sub-components inside the original are found too, and faces on the replacement's
+sub-components can be picked. Closing the panel without executing removes the preview and puts the replacement back where it was.
+The whole replacement is one undo step: one Undo restores the original assembly.</p>
 
 <h2>Proliferate</h2>
 <p class="where">Solid &gt; Assemble &gt; Proliferate</p>

@@ -591,6 +591,9 @@ def _open_palette() -> None:
             _ph = _PaletteHTMLHandler()
             _palette.incomingFromHTML.add(_ph)
             _retained.append(_ph)
+            pc = _PaletteClosedHandler()      # closing must still roll the preview back
+            _palette.closed.add(pc)
+            _retained.append(pc)
 
 
 # ---------------------------------------------------------------------------
@@ -711,6 +714,9 @@ class _SetupExecuteHandler(adsk.core.CommandEventHandler):
             orig_occ = inputs.itemById(INPUT_ORIGINAL).selection(0).entity
             repl_occ = inputs.itemById(INPUT_REPLACEMENT).selection(0).entity
             design   = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
+            # A previous session left open without executing: undo its preview first.
+            if _mapping.get("repl_occ") is not None and not _mapping.get("executed"):
+                _reset_preview()
             refs     = _collect_references(orig_occ, design)
             _init_mapping(orig_occ, repl_occ, refs)
             _open_palette()
@@ -830,6 +836,16 @@ class _PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                     _build_preview()
                 _send_to_palette("preview_toggled", {"enabled": enabled})
 
+            elif action in ("clear_pick", "clear_all"):
+                done = _mapping.get("done", {})
+                if action == "clear_all":
+                    done.clear()
+                else:
+                    done.pop(data.get("token", ""), None)
+                _reset_preview()
+                _build_preview()
+                _push_data_to_palette()
+
             elif action == "execute":
                 # Preview constraints go first, outside the undo step, so Undo can't bring them back.
                 try:
@@ -849,6 +865,7 @@ def _execute_supplant() -> None:
         orig_occ = _mapping.get("orig_occ")
         repl_occ = _mapping.get("repl_occ")
         report   = _do_supplant(orig_occ, repl_occ, design)
+        _mapping["executed"] = True     # closing the window must not roll this back
         app.userInterface.messageBox(report, "Supplant")
         _send_to_palette("execute_result", {"report": report})
     except Exception as exc:
@@ -900,6 +917,25 @@ def _run_as_command(fn) -> None:
     cd.execute()
 
 
+def _reset_preview() -> None:
+    """Remove the preview constraints and put the replacement back where it was."""
+    try:
+        _delete_preview_constraints()
+    except Exception:
+        pass
+    try:
+        repl   = _mapping.get("repl_occ")
+        orig_t = _mapping.get("repl_occ_original_transform")
+        if repl is not None and orig_t is not None:
+            repl.transform = orig_t.copy()
+    except Exception:
+        pass
+    try:
+        adsk.core.Application.get().activeViewport.refresh()
+    except Exception:
+        pass
+
+
 class _PaletteClosedHandler(adsk.core.UserInterfaceGeneralEventHandler):
     def notify(self, args):
         global _palette
@@ -908,6 +944,10 @@ class _PaletteClosedHandler(adsk.core.UserInterfaceGeneralEventHandler):
             adsk.core.Application.get().userInterface.activeSelections.clear()
         except Exception:
             pass
+        # Closed without executing: undo everything the preview did.
+        if _mapping.get("repl_occ") is not None and not _mapping.get("executed"):
+            _reset_preview()
+        _mapping.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1058,7 +1098,19 @@ def _same_occurrence(a, b) -> bool:
         return False
 
 
+def _occ_within(a, occ) -> bool:
+    """True if occurrence a is occ itself or nested anywhere inside it."""
+    if _same_occurrence(a, occ):
+        return True
+    try:
+        return a is not None and occ is not None and \
+            a.fullPathName.startswith(occ.fullPathName + "+")
+    except Exception:
+        return False
+
+
 def _entity_in_occurrence(entity, occ) -> bool:
+    """True if entity belongs to occ or to a sub-component nested inside it."""
     try:
         body = entity.body
         for i in range(occ.bRepBodies.count):
@@ -1066,13 +1118,16 @@ def _entity_in_occurrence(entity, occ) -> bool:
                 return True
     except Exception:
         pass
-    # Construction planes, axes, points, joint origins, sketch entities:
-    # assemblyContext returns the containing occurrence.
+    # Faces/edges of nested bodies, construction planes, axes, points, joint
+    # origins, sketch entities: assemblyContext returns the containing occurrence.
     try:
-        ctx = entity.assemblyContext
-        if ctx is not None and occ is not None:
-            if ctx.entityToken == occ.entityToken:
-                return True
+        if _occ_within(entity.assemblyContext, occ):
+            return True
+    except Exception:
+        pass
+    try:
+        if _occ_within(entity.body.assemblyContext, occ):
+            return True
     except Exception:
         pass
     return False
@@ -1190,6 +1245,25 @@ def _primary_body(occ):
     return None
 
 
+def _occ_bodies(occ) -> list:
+    """Visible solid bodies of occ, including those in nested sub-components."""
+    out = []
+    try:
+        for b in occ.bRepBodies:
+            if b.isVisible:
+                out.append(b)
+        for child in occ.childOccurrences:
+            out.extend(_occ_bodies(child))
+    except Exception:
+        pass
+    if not out:
+        try:
+            out = [b for b in occ.bRepBodies]
+        except Exception:
+            pass
+    return out
+
+
 def _rotate_by_transform(vec, t) -> Optional[adsk.core.Vector3D]:
     """Return vec rotated by the rotation component of transform matrix t."""
     try:
@@ -1262,12 +1336,11 @@ def _nearest_face_to_point(pt, occ, geom_filter=None) -> tuple:
     geom_filter: if "Plane" or "Cylinder", only consider faces of that geometry type.
     Falls back to any face when no match is found with the filter active.
     """
-    body = _primary_body(occ)
-    if body is None or pt is None:
+    bodies = _occ_bodies(occ)
+    if not bodies or pt is None:
         return None, None
     best, best_d = None, 1e9
-    for i in range(body.faces.count):
-        face = body.faces.item(i)
+    for face in (f for b in bodies for f in b.faces):
         if geom_filter is not None:
             try:
                 if type(face.geometry).__name__ != geom_filter:
@@ -1288,12 +1361,11 @@ def _nearest_face_to_point(pt, occ, geom_filter=None) -> tuple:
 
 
 def _nearest_edge_to_point(pt, occ):
-    body = _primary_body(occ)
-    if body is None or pt is None:
+    bodies = _occ_bodies(occ)
+    if not bodies or pt is None:
         return None
     best, best_d = None, 1e9
-    for i in range(body.edges.count):
-        edge = body.edges.item(i)
+    for edge in (e for b in bodies for e in b.edges):
         rp   = _edge_ref_point(edge)
         if rp is None:
             continue
@@ -1965,9 +2037,10 @@ def _pt_in_bbox(pt, bbox, tol: float = 0.1) -> bool:
 
 def _joint_referencing_side(joint, orig_occ) -> Optional[str]:
     try:
-        if _same_occurrence(joint.occurrenceOne, orig_occ):
+        # The joint may attach to a sub-component nested inside the original.
+        if _occ_within(joint.occurrenceOne, orig_occ):
             return "one"
-        if _same_occurrence(joint.occurrenceTwo, orig_occ):
+        if _occ_within(joint.occurrenceTwo, orig_occ):
             return "two"
     except AttributeError:
         pass
@@ -1999,9 +2072,9 @@ def _collect_references(orig_occ, design) -> dict:
 
     for i in range(comp.asBuiltJoints.count):
         j = comp.asBuiltJoints.item(i)
-        if _same_occurrence(j.occurrenceOne, orig_occ):
+        if _occ_within(j.occurrenceOne, orig_occ):
             refs["as_built_joints"].append((j, "one"))
-        elif _same_occurrence(j.occurrenceTwo, orig_occ):
+        elif _occ_within(j.occurrenceTwo, orig_occ):
             refs["as_built_joints"].append((j, "two"))
 
     for i in range(comp.rigidGroups.count):

@@ -96,7 +96,7 @@ body {
 #ref-table col.c-name   { width: 24%; }
 #ref-table col.c-type   { width: 10%; }
 #ref-table col.c-other  { width: auto; }
-#ref-table col.c-action { width: 190px; }
+#ref-table col.c-action { width: 215px; }
 
 #ref-table thead th {
   background: #2d2d2d;
@@ -119,7 +119,7 @@ body {
 .td-name    { color: #d4d4d4; }
 .td-type    { color: #858585; font-size: 10px; }
 .td-other   { color: #9d9d9d; }
-.td-action  { width: 190px; white-space: nowrap; overflow: visible; }
+.td-action  { width: 215px; white-space: nowrap; overflow: visible; }
 
 /* Status icons */
 .icon-mapped  { color: #4ec9b0; }
@@ -254,6 +254,7 @@ tr.sg-header.cg-collapsed { display: none !important; }
   <button class="filter-btn active" data-filter="all">All</button>
   <button class="filter-btn" data-filter="pending">Pending only</button>
   <span class="tb-spacer"></span>
+  <button class="filter-btn" id="clear-all-btn" title="Clear every pick and remove the preview">Clear all</button>
   <button class="filter-btn active" id="preview-toggle-btn" title="Toggle resolve preview in viewport">Preview</button>
 </div>
 
@@ -437,6 +438,17 @@ function buildPickableRow(j, isChild) {
       });
       actTd.appendChild(fxBtn);
     }
+    var cbtn = document.createElement('button');
+    cbtn.className = 'act-btn secondary';
+    cbtn.title = 'Clear this pick';
+    cbtn.textContent = '✕';
+    cbtn.dataset.token = j.token;
+    cbtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      if (state.pickingToken) return;
+      sendAction('clear_pick', JSON.stringify({ token: this.dataset.token }));
+    });
+    actTd.appendChild(cbtn);
   } else {
     var pbtn = document.createElement('button');
     pbtn.className = 'act-btn';
@@ -593,11 +605,11 @@ function startPick(token) {
 try {
   var filterBtns = document.querySelectorAll('.filter-btn');
   Array.prototype.forEach.call(filterBtns, function(btn) {
-    if (btn.id === 'preview-toggle-btn') return;
+    if (btn.id === 'preview-toggle-btn' || btn.id === 'clear-all-btn') return;
     btn.addEventListener('click', function() {
       state.filter = this.dataset.filter;
       Array.prototype.forEach.call(document.querySelectorAll('.filter-btn'), function(b) {
-        if (b.id === 'preview-toggle-btn') return;
+        if (b.id === 'preview-toggle-btn' || b.id === 'clear-all-btn') return;
         b.classList.toggle('active', b.dataset.filter === state.filter);
       });
       renderTable();
@@ -616,6 +628,14 @@ try {
     sendAction('set_preview', JSON.stringify({ enabled: state.previewEnabled }));
   });
 } catch(ep) {}
+
+/* -- Clear all -- */
+try {
+  document.getElementById('clear-all-btn').addEventListener('click', function() {
+    if (state.pickingToken) return;
+    sendAction('clear_all', '{}');
+  });
+} catch(ec) {}
 
 /* -- Execute -- */
 try {

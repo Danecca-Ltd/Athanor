@@ -583,6 +583,25 @@ def _sync_preview() -> dict:
         prev["items"].append((occ, sets))
         prev["order"].append(row["id"])
         prev["row_sigs"][row["id"]] = _row_sig(row)
+        # Fusion still places a copy whose constraints conflict, just somewhere wrong.
+        HS = adsk.fusion.FeatureHealthStates
+        for acs in sets:
+            try:
+                # A conflicting set reports Warning ("Compute Failed"), not Error.
+                if acs.healthState in (HS.WarningFeatureHealthState, HS.ErrorFeatureHealthState):
+                    msg = (f"Copy {number}: its constraints conflict, so Fusion can't place it. "
+                           "Check that each picked face matches the original's (e.g. a side face "
+                           "for a side-face constraint), or try Flip.")
+                    bad = _existing_conflicts(root, sets)
+                    if bad:
+                        # A set already in conflict elsewhere makes any new set that ties
+                        # two parts together fail too (Fusion re-solves them together).
+                        msg += (" The design already has conflicting constraints, which also "
+                                "block new ones: " + ", ".join(bad[:4]) + ". Fix or suppress them first.")
+                    errs = list(errs) + [msg]
+                    break
+            except Exception:
+                pass
         prev["errors"][row["id"]] = errs
 
     prev["skipped"] = sum(1 for row in rows if not _row_complete(row)
@@ -591,6 +610,36 @@ def _sync_preview() -> dict:
     _state["preview"] = prev
     _refresh_viewport()
     return prev
+
+
+def _existing_conflicts(root, ours) -> list:
+    """Names of other constraint sets Fusion can't solve (not just missing references)."""
+    mine = set()
+    for acs in ours:
+        try:
+            mine.add(acs.entityToken)
+        except Exception:
+            pass
+    HS = adsk.fusion.FeatureHealthStates
+    out = []
+    try:
+        for acs in root.assemblyConstraintSets:
+            try:
+                if acs.entityToken in mine or acs.healthState not in (
+                        HS.WarningFeatureHealthState, HS.ErrorFeatureHealthState):
+                    continue
+                msg = (acs.errorOrWarningMessage or "").lower()
+                # Sets solving from cached geometry ("Reference Failures") don't block others.
+                if "reference failure" in msg or "missing" in msg:
+                    continue
+                if acs.timelineObject is not None and acs.timelineObject.isSuppressed:
+                    continue
+                out.append(acs.name)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
 
 
 def _preview_errors(prev) -> list:
@@ -1297,7 +1346,13 @@ def _pick_loop(cell, mode: str = "column") -> None:
 
 def _auto_preview() -> None:
     """Preview the copy just completed (and any that changed), then resume picking."""
-    prev = _sync_preview()
+    try:
+        prev = _sync_preview()
+    except Exception as exc:
+        _state.pop("resume", None)
+        _push()     # never leave the palette waiting for a pick that won't come
+        _status(f"Preview failed: {exc}. Picking stopped.")
+        return
     _push()
     errors = _preview_errors(prev)
     if errors:
