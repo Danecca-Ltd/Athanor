@@ -53,7 +53,7 @@ simplifying a model, setting its mass, swapping parts and placing many copies.</
 <h2>Petrify</h2>
 <p class="where">Solid &gt; Modify &gt; Petrify</p>
 <p>Turns the visible assembly into a single solid body that keeps its outside shape and weight.
-Your original design is never changed, and the whole run is one undo step.</p>
+Your original design is left unchanged (unless you tick <b>Delete source bodies and clear timeline</b>), and the whole run is one undo step.</p>
 <h3>How to use</h3>
 <ol>
   <li>Show the bodies you want included and hide anything you don't.</li>
@@ -70,7 +70,7 @@ Your original design is never changed, and the whole run is one undo step.</p>
   <li>Optionally tick <b>Copy center of mass</b> to add a <i>Center of mass</i> construction point.</li>
   <li>Optionally tick <b>Delete source bodies and clear timeline</b>. After petrifying, the design becomes the petrified
       body alone: source components, joints, sketches and construction geometry are deleted, the body moves into the root
-      component and the timeline is cleared (Fusion keeps one Base Feature holding the geometry). Once ticked, the option stays ticked.</li>
+      component and the timeline is cleared (Fusion keeps one Base Feature holding the geometry). One Undo restores the original assembly. Once ticked, the option stays ticked.</li>
   <li>Click OK. The result is a new component, <i>&lt;name&gt; petrified</i>, with its own material
       whose density is set so the body weighs exactly the target mass.</li>
 </ol>
