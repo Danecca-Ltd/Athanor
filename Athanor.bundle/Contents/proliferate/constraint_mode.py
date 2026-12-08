@@ -674,8 +674,9 @@ def _invalidate_note() -> None:
 
 
 def _reject_reason(entity, sub, k) -> Optional[str]:
-    if _in_occ(entity, _state["src_occ"]):
-        return "That's on the component being copied. Pick the geometry it attaches to."
+    # Geometry on the source itself is allowed: a copy can attach to the original
+    # (e.g. back to back with it). Preview copies are deleted before the real
+    # copies are made, so they can't be references.
     for occ, _ in (_state.get("preview") or {}).get("items", []):
         if _in_occ(entity, occ):
             return "That's on a preview copy. Pick the geometry it attaches to."

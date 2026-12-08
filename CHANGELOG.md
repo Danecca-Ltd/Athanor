@@ -10,6 +10,8 @@
   remembered once ticked). After petrifying, the design becomes the petrified body alone in
   the root component, with source components, joints, sketches and construction geometry
   deleted and the timeline cleared to one Base Feature. Assembly mode only.
+- Proliferate (Duplicate With Constraints): a varied reference can now be on the source
+  component itself, so a copy can be placed against the original, e.g. back to back.
 
 ## [v1.0.0] - 2026-12-03 - First release
 

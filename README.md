@@ -34,5 +34,5 @@ Athanor.bundle/
     proliferate/        Proliferate
 ```
 
-The tool code is taken from Danecca's internal ConFusion suite (v4.5.0). The command IDs are
+The tool code is taken from Danecca's internal ConFusion suite (v4.5.1). The command IDs are
 unchanged, so Athanor and ConFusion must not be installed together.
