@@ -22,6 +22,8 @@
   picks on the replacement's sub-components.
 - Supplant: clear a single pick or all picks, and closing the panel without executing removes
   the preview and puts the replacement back where it was.
+- Supplant moves new joints and constraints between sub-components to their earliest
+  timeline position (they were left at the end).
 
 ## [v1.0.0] - 2026-12-03 - First release
 

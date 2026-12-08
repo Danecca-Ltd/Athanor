@@ -1063,7 +1063,32 @@ def _tl_index_of(tl, obj) -> int:
                 return i
         except Exception:
             pass
+    # A nested occurrence (e.g. "WINtec08:1+WINtec0808-2:1") has no item in the
+    # design timeline; it arrives with its top-level parent, so use that one's index.
+    top = _top_level_occurrence(obj)
+    if top is not None and top is not obj:
+        try:
+            if top.entityToken != tok:
+                return _tl_index_of(tl, top)
+        except Exception:
+            pass
     return -1
+
+
+def _top_level_occurrence(occ):
+    """The root-level occurrence that contains occ (occ itself if already top-level)."""
+    try:
+        if occ is None or "+" not in occ.fullPathName:
+            return occ
+        first = occ.fullPathName.split("+")[0]
+        root = adsk.fusion.Design.cast(
+            adsk.core.Application.get().activeProduct).rootComponent
+        for t in root.occurrences:
+            if t.fullPathName == first:
+                return t
+    except Exception:
+        pass
+    return occ
 
 
 def _pt_via_local(source_pt, pick_transform, current_transform):
