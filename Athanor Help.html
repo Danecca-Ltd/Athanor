@@ -121,7 +121,9 @@ It tells real bores apart from countersink and chamfer edges, so fasteners only 
 <ol>
   <li>Select the constrained component and set <b>Duplicate using</b> to <b>Constraints</b>. A panel opens with one column per constraint.</li>
   <li>Set each column to <b>Constant</b> (every copy uses the same reference) or <b>Varies</b> (each copy gets a new reference).</li>
-  <li>Click a Varies column's header (or <b>Pick &#9654;</b>), then click each copy's reference in the viewport, one column at a time.
+  <li>Click <b>Pick &#9654;</b> (or a Varies column's header to choose where to start), then click each copy's references in the viewport.
+      Picking goes copy by copy: every varied reference of copy 1, then copy 2, and so on. Each finished copy is previewed straight away,
+      and a later copy can be attached to it by picking on that preview (for example a row of parts, each back to back with the previous one).
       A banner shows while picking; press <b>Esc</b> to finish picking. <b>+ Copy</b> adds a row.
       A reference can be on the original component itself, for example to place a copy back to back with it;
       if the copy lands on the wrong side, use its <b>Flip</b> toggle. Each pick must be the same kind of geometry

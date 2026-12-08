@@ -327,10 +327,47 @@ def _add_sub(rcol, sub, src_occ, new_occ, other_override: Optional[list], flip_t
     return gr
 
 
-def _pick_entity(pick) -> Optional[object]:
-    """A stored pick's entity, re-found by token if the original handle went stale."""
+def _find_by_token(token: str) -> Optional[object]:
+    try:
+        des = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
+        found = des.findEntityByToken(token or "")
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def _src_entity(pick) -> Optional[object]:
+    """For a pick on a copy: the same geometry on the source component."""
+    ent = pick.get("src_entity")
+    try:
+        if ent is not None and ent.isValid:
+            return ent
+    except Exception:
+        pass
+    ent = _find_by_token(pick.get("src_token", ""))
+    if ent is not None:
+        pick["src_entity"] = ent
+    return ent
+
+
+def _pick_entity(pick, built: Optional[dict] = None) -> Optional[object]:
+    """A stored pick's entity, re-found by token if the original handle went stale.
+
+    A pick on a copy (made on its preview) is stored as the same geometry on the
+    source plus the copy's row id; it resolves on that row's built copy, taken
+    from built (row id -> occurrence) or, by default, from the current preview.
+    """
     if pick is None:
         return None
+    if pick.get("on_row") is not None:
+        occ = (built if built is not None else _preview_map()).get(pick["on_row"])
+        src = _src_entity(pick)
+        if occ is None or src is None:
+            return None
+        try:
+            return _to_instance(src, _state["src_occ"], occ)
+        except Exception:
+            return None
     ent = pick.get("entity")
     try:
         if ent is not None and ent.isValid:
@@ -358,7 +395,7 @@ def _row_complete(row) -> bool:
     return True
 
 
-def _start_transform(src_occ, row):
+def _start_transform(src_occ, row, built: Optional[dict] = None):
     """Source transform shifted by how far the varying references moved, so the solver starts nearby."""
     m = src_occ.transform.copy()
     deltas = []
@@ -369,7 +406,7 @@ def _start_transform(src_occ, row):
         if p is None:
             continue
         for orig, pick in zip(p["other"], row["picks"].get(sub["id"], [])):
-            new = _pick_entity(pick)
+            new = _pick_entity(pick, built)
             a, b = _ref_point(orig), _ref_point(new) if new is not None else None
             if a is not None and b is not None:
                 deltas.append((_family(orig) != "plane", b.x - a.x, b.y - a.y, b.z - a.z))
@@ -383,10 +420,14 @@ def _start_transform(src_occ, row):
     return m
 
 
-def _build_instance(root, src_occ, row, number: int) -> tuple:
-    """Create one copy and its constraint sets. Returns (occurrence, [sets], [errors])."""
+def _build_instance(root, src_occ, row, number: int, built: Optional[dict] = None) -> tuple:
+    """Create one copy and its constraint sets. Returns (occurrence, [sets], [errors]).
+
+    built maps row ids to the copies already built, for picks made on a copy.
+    """
     errors, made_sets = [], []
-    new_occ = root.occurrences.addExistingComponent(src_occ.component, _start_transform(src_occ, row))
+    new_occ = root.occurrences.addExistingComponent(src_occ.component,
+                                                    _start_transform(src_occ, row, built))
     by_set: dict = {}
     order: list = []
     for sub in _state["subs"]:
@@ -403,8 +444,11 @@ def _build_instance(root, src_occ, row, number: int) -> tuple:
             try:
                 override = None
                 if sub["varies"]:
-                    override = [_pick_entity(pk) for pk in row["picks"].get(sub["id"], [])]
+                    picks = row["picks"].get(sub["id"], [])
+                    override = [_pick_entity(pk, built) for pk in picks]
                     if len(override) < len(sub["slots"]) or any(e is None for e in override):
+                        if any(pk and pk.get("on_row") is not None for pk in picks):
+                            raise RuntimeError("it references a copy that wasn't built")
                         raise RuntimeError("a picked reference is missing")
                 _add_sub(rcol, sub, src_occ, new_occ, override, row["flips"].get(sub["id"], False))
                 added += 1
@@ -426,30 +470,24 @@ def _build_instance(root, src_occ, row, number: int) -> tuple:
     return new_occ, made_sets, errors
 
 
+def _row_sig(row) -> str:
+    """What a row's copy is built from (its picks, flips and which constraints vary)."""
+    return json.dumps({"v": [s["varies"] for s in _state.get("subs", [])],
+                       "p": {k: [pk.get("token") if pk else None for pk in v]
+                             for k, v in row["picks"].items()},
+                       "f": row["flips"]}, sort_keys=True)
+
+
 def _signature() -> str:
-    rows = []
-    for row in _state.get("rows", []):
-        if not _row_complete(row):
-            continue
-        rows.append({"p": {k: [pk.get("token") if pk else None for pk in v] for k, v in row["picks"].items()},
-                     "f": row["flips"]})
-    return json.dumps({"v": [s["varies"] for s in _state.get("subs", [])], "rows": rows}, sort_keys=True)
+    return json.dumps([[row["id"], _row_sig(row)] for row in _state.get("rows", [])
+                       if _row_complete(row)])
 
 
 def _clear_preview() -> None:
     prev = _state.pop("preview", None)
     if not prev:
         return
-    for occ, sets in reversed(prev["items"]):
-        for acs in sets:
-            try:
-                acs.deleteMe()
-            except Exception:
-                pass
-        try:
-            occ.deleteMe()
-        except Exception:
-            pass
+    _delete_items(prev["items"])
     _refresh_viewport()
 
 
@@ -460,38 +498,117 @@ def _refresh_viewport() -> None:
         pass
 
 
-def _build_all() -> tuple:
-    """Build every complete row. Returns (items, errors, skipped_rows)."""
-    app = adsk.core.Application.get()
-    des = adsk.fusion.Design.cast(app.activeProduct)
+def _preview_map() -> dict:
+    """Row id -> preview copy, for the copies in the current preview."""
+    prev = _state.get("preview")
+    if not prev:
+        return {}
+    return {rid: occ for rid, (occ, _sets) in zip(prev["order"], prev["items"])}
+
+
+def _preview_row_of(entity):
+    """(row id, preview copy) when entity lies on a preview copy, else None."""
+    for rid, occ in _preview_map().items():
+        if _in_occ(entity, occ):
+            return rid, occ
+    return None
+
+
+def _row_pos(row_id) -> Optional[int]:
+    for i, row in enumerate(_state.get("rows", [])):
+        if row["id"] == row_id:
+            return i
+    return None
+
+
+def _delete_items(items) -> None:
+    for occ, sets in reversed(items):
+        for acs in sets:
+            try:
+                acs.deleteMe()
+            except Exception:
+                pass
+        try:
+            occ.deleteMe()
+        except Exception:
+            pass
+
+
+def _sync_preview() -> dict:
+    """Bring the preview up to date with the complete rows, in order.
+
+    Copies whose row (and every row before it) is unchanged are kept; from the
+    first changed row on, copies are rebuilt, since later copies may be
+    attached to earlier ones. Returns the preview record.
+    """
+    des = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
     root = des.rootComponent
     try:
         des.timeline.moveToEnd()
     except Exception:
         pass
     src_occ = _state["src_occ"]
-    items, errors, skipped = [], [], 0
-    for i, row in enumerate(_state["rows"]):
-        if not _row_complete(row):
-            if any(pk for v in row["picks"].values() for pk in v):
-                skipped += 1
-            continue
+    prev = _state.get("preview") or {"items": [], "order": [], "row_sigs": {}, "errors": {}}
+    rows = _state["rows"]
+    complete = [row for row in rows if _row_complete(row)]
+
+    keep = 0
+    for idx, row in enumerate(complete):
+        if idx >= len(prev["order"]) or prev["order"][idx] != row["id"] or \
+                prev["row_sigs"].get(row["id"]) != _row_sig(row):
+            break
         try:
-            occ, sets, errs = _build_instance(root, src_occ, row, i + 1)
-            items.append((occ, sets))
-            errors.extend(errs)
+            if not prev["items"][idx][0].isValid:
+                break
+        except Exception:
+            break
+        keep += 1
+
+    _delete_items(prev["items"][keep:])
+    for rid in prev["order"][keep:]:
+        prev["row_sigs"].pop(rid, None)
+        prev["errors"].pop(rid, None)
+    prev["items"] = prev["items"][:keep]
+    prev["order"] = prev["order"][:keep]
+    built = dict(zip(prev["order"], (occ for occ, _ in prev["items"])))
+
+    for row in complete[keep:]:
+        number = rows.index(row) + 1
+        try:
+            occ, sets, errs = _build_instance(root, src_occ, row, number, built)
         except Exception as exc:
-            errors.append(f"Copy {i + 1}: {exc}")
+            prev["errors"][row["id"]] = [f"Copy {number}: {exc}"]
+            continue
+        built[row["id"]] = occ
+        prev["items"].append((occ, sets))
+        prev["order"].append(row["id"])
+        prev["row_sigs"][row["id"]] = _row_sig(row)
+        prev["errors"][row["id"]] = errs
+
+    prev["skipped"] = sum(1 for row in rows if not _row_complete(row)
+                          and any(pk for v in row["picks"].values() for pk in v))
+    prev["sig"] = _signature()
+    _state["preview"] = prev
     _refresh_viewport()
-    return items, errors, skipped
+    return prev
+
+
+def _preview_errors(prev) -> list:
+    return [e for errs in prev["errors"].values() for e in errs]
 
 
 # ---------------------------------------------------------------------------
 # State / palette data
 # ---------------------------------------------------------------------------
 
+_row_seq = [0]
+
+
 def _empty_row() -> dict:
-    return {"picks": {}, "flips": {}}
+    # The id stays with the row when rows are added or removed, so a pick on a
+    # copy keeps pointing at the right one.
+    _row_seq[0] += 1
+    return {"id": _row_seq[0], "picks": {}, "flips": {}}
 
 
 def _varying_subs() -> list:
@@ -530,21 +647,30 @@ def _next_in_column(start_row: int, sid: str, k: int):
 
 
 def _first_empty_cell():
+    """First empty cell copy by copy: every varied reference of copy 1, then copy 2, ...
+    After the last copy, a new one is added."""
     cols = _columns()
-    for sid, k in cols:
-        for r, row in enumerate(_state["rows"]):
+    if not cols:
+        return None
+    for r, row in enumerate(_state["rows"]):
+        for sid, k in cols:
             if not _cell_filled(row, sid, k):
                 return r, sid, k
-    if cols:
-        _state["rows"].append(_empty_row())
-        return len(_state["rows"]) - 1, cols[0][0], cols[0][1]
-    return None
+    _state["rows"].append(_empty_row())
+    return len(_state["rows"]) - 1, cols[0][0], cols[0][1]
 
 
 def _trim_empty_rows() -> None:
     rows = _state.get("rows", [])
     while len(rows) > 1 and not any(pk for v in rows[-1]["picks"].values() for pk in v):
         rows.pop()
+
+
+def _pick_label(pk) -> str:
+    if pk.get("on_row") is not None:
+        pos = _row_pos(pk["on_row"])
+        return f"{pk.get('short', '')} · " + (f"Copy {pos + 1}" if pos is not None else "removed copy")
+    return pk.get("label") or ""
 
 
 def _data() -> dict:
@@ -556,7 +682,7 @@ def _data() -> dict:
             if not s["varies"]:
                 continue
             picks = row["picks"].get(s["id"], [])
-            cells[s["id"]] = [pk.get("label") if pk else None
+            cells[s["id"]] = [_pick_label(pk) if pk else None
                               for pk in (picks + [None] * (len(s["slots"]) - len(picks)))]
         rows.append({"cells": cells, "flips": {k: bool(v) for k, v in row["flips"].items()},
                      "complete": _row_complete(row) and bool(_varying_subs())})
@@ -673,13 +799,19 @@ def _invalidate_note() -> None:
         _status("Preview is out of date — click Preview to rebuild it.")
 
 
-def _reject_reason(entity, sub, k) -> Optional[str]:
+def _reject_reason(entity, sub, k, row_i: int) -> Optional[str]:
     # Geometry on the source itself is allowed: a copy can attach to the original
-    # (e.g. back to back with it). Preview copies are deleted before the real
-    # copies are made, so they can't be references.
-    for occ, _ in (_state.get("preview") or {}).get("items", []):
-        if _in_occ(entity, occ):
-            return "That's on a preview copy. Pick the geometry it attaches to."
+    # (e.g. back to back with it). So is an earlier copy's preview: the copy is
+    # then attached to that copy, which is built before it.
+    hit = _preview_row_of(entity)
+    if hit is not None:
+        rid, occ = hit
+        pos = _row_pos(rid)
+        if pos is None or pos >= row_i:
+            return (f"That's on copy {pos + 1 if pos is not None else '?'}. A copy can only attach "
+                    "to an earlier copy, the original, or other parts.")
+        if _to_instance(entity, occ, _state["src_occ"]) is None:
+            return "Couldn't match that geometry on the original component. Pick something else."
     want = sub["families"][k] if k < len(sub["families"]) else "other"
     if want != "other" and _family(entity) != want:
         return f"Pick {_FAMILY_WORDS.get(want, want)}: the original reference is a {sub['slots'][k]}."
@@ -692,6 +824,20 @@ def _store_pick(cell, entity) -> None:
     picks = _state["rows"][row_i]["picks"].setdefault(sid, [])
     while len(picks) < len(sub["slots"]):
         picks.append(None)
+    hit = _preview_row_of(entity)
+    if hit is not None:
+        # On an earlier copy's preview: keep the same geometry on the source and
+        # the copy's row, so it can be re-made on whatever copy that row builds.
+        rid, occ = hit
+        src = _to_instance(entity, occ, _state["src_occ"])
+        src_token = ""
+        try:
+            src_token = src.entityToken
+        except Exception:
+            pass
+        picks[k] = {"on_row": rid, "src_entity": src, "src_token": src_token,
+                    "token": f"{src_token}@{rid}", "short": _short(entity)}
+        return
     token = ""
     try:
         token = entity.entityToken
@@ -1073,8 +1219,22 @@ def _highlight_column(sid: str, k: int) -> None:
         pass
 
 
-def _pick_loop(cell) -> None:
-    """Pick cells one at a time down a column until it is full or the user presses Esc."""
+def _next_cell(mode: str, cell):
+    """The cell to pick after cell: copy by copy ("copy" mode) or down its column."""
+    if mode == "copy":
+        return _first_empty_cell()
+    row_i, sid, k = cell
+    return _next_in_column(row_i + 1, sid, k)
+
+
+def _pick_loop(cell, mode: str = "column") -> None:
+    """Pick cells one at a time until done or the user presses Esc.
+
+    mode "column" goes down one column; "copy" fills every varied reference of a
+    copy before moving to the next. When a pick completes a copy, picking pauses
+    while that copy is previewed (so the next copy can attach to it) and then
+    carries on (_auto_preview, then the palette sends "resume_pick").
+    """
     if _state.get("selecting"):
         return
     if cell is None:
@@ -1084,6 +1244,7 @@ def _pick_loop(cell) -> None:
     ui = adsk.core.Application.get().userInterface
     _state["selecting"] = True
     end_msg = "Picking stopped."
+    pause_for_preview = False
     try:
         while cell is not None:
             row_i, sid, k = cell
@@ -1104,13 +1265,17 @@ def _pick_loop(cell) -> None:
             entity = sel.entity if sel is not None else None
             if entity is None:
                 break
-            reason = _reject_reason(entity, sub, k)
+            reason = _reject_reason(entity, sub, k, row_i)
             if reason:
                 _status(reason)
                 continue
             _store_pick(cell, entity)
             _status("")
-            cell = _next_in_column(row_i + 1, sid, k)
+            if _row_complete(_state["rows"][row_i]):
+                pause_for_preview = True
+                _state["resume"] = (mode, cell)
+                break
+            cell = _next_cell(mode, cell)
         else:
             end_msg = "Column filled. Pick another column, or Preview / Create."
     finally:
@@ -1122,8 +1287,25 @@ def _pick_loop(cell) -> None:
         except Exception:
             pass
         _push()
-        _status(end_msg)
-        _invalidate_note()
+        if not pause_for_preview:
+            _status(end_msg)
+            _invalidate_note()
+    if pause_for_preview:
+        _status(f"Previewing copy {cell[0] + 1}…")
+        _run_as_command(_auto_preview, "Proliferate preview")
+
+
+def _auto_preview() -> None:
+    """Preview the copy just completed (and any that changed), then resume picking."""
+    prev = _sync_preview()
+    _push()
+    errors = _preview_errors(prev)
+    if errors:
+        _state.pop("resume", None)
+        _status(f"{len(errors)} problem(s): " + "; ".join(errors[:3]) + " Picking stopped.")
+        return
+    if _state.get("resume"):
+        _send("resume", {})
 
 
 def _highlight(sub_id: str) -> None:
@@ -1203,9 +1385,8 @@ def _run_as_command(fn, label: str) -> None:
 
 
 def _do_preview() -> None:
-    _clear_preview()
-    items, errors, skipped = _build_all()
-    _state["preview"] = {"sig": _signature(), "items": items, "errors": errors, "skipped": skipped}
+    prev = _sync_preview()
+    items, errors = prev["items"], _preview_errors(prev)
     _push()
     msg = f"Previewing {len(items)} cop{'y' if len(items) == 1 else 'ies'}."
     if errors:
@@ -1221,14 +1402,11 @@ def _do_clear_preview() -> None:
 
 def _create() -> None:
     app = adsk.core.Application.get()
-    sig = _signature()
-    prev = _state.get("preview")
-    if prev and prev["sig"] == sig:
-        items, errors, skipped = prev["items"], prev.get("errors", []), prev.get("skipped", 0)
-        _state.pop("preview", None)
-    else:
-        _clear_preview()
-        items, errors, skipped = _build_all()
+    # The preview copies become the real copies; only rows that changed since
+    # the last preview are (re)built.
+    prev = _sync_preview()
+    items, errors, skipped = prev["items"], _preview_errors(prev), prev.get("skipped", 0)
+    _state.pop("preview", None)
     msg = f"Created {len(items)} cop{'y' if len(items) == 1 else 'ies'} of {_state['src_occ'].name}."
     if skipped:
         msg += f"\n{skipped} incomplete row(s) were skipped."
@@ -1263,12 +1441,27 @@ class _PaletteHandler(adsk.core.HTMLEventHandler):
                         s["varies"] = bool(data.get("varies"))
                 _push()
                 _invalidate_note()
+            # All picking goes copy by copy (every varied reference of a copy, then
+            # the next copy), so each copy is complete, and previewed, before the
+            # next one, which can then attach to it. A cell or column header only
+            # chooses where to start.
             elif action == "start_pick":
-                _pick_loop((int(data.get("row", 0)), str(data.get("sub", "")), int(data.get("slot", 0))))
+                _pick_loop((int(data.get("row", 0)), str(data.get("sub", "")), int(data.get("slot", 0))),
+                           "copy")
             elif action == "pick_column":
-                _pick_loop(_next_in_column(0, str(data.get("sub", "")), int(data.get("slot", 0))))
+                _pick_loop(_next_in_column(0, str(data.get("sub", "")), int(data.get("slot", 0)))
+                           or _first_empty_cell(), "copy")
             elif action == "pick_next":
-                _pick_loop(_first_empty_cell())
+                _pick_loop(_first_empty_cell(), "copy")
+            elif action == "resume_pick":
+                res = _state.pop("resume", None)
+                nxt = _next_cell(res[0], res[1]) if res else None
+                if nxt is None:
+                    _push()
+                    _status("Column filled. Pick another column, or Preview / Create."
+                            if res else "")
+                else:
+                    _pick_loop(nxt, res[0])
             elif action == "similar":
                 _select_similar(str(data.get("sub", "")), int(data.get("slot", 0)))
             elif action == "clear_cell":

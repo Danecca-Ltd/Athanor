@@ -12,6 +12,9 @@
   deleted and the timeline cleared to one Base Feature. Assembly mode only.
 - Proliferate (Duplicate With Constraints): a varied reference can now be on the source
   component itself, so a copy can be placed against the original, e.g. back to back.
+- Proliferate (Duplicate With Constraints): copies can attach to earlier copies (pick on an
+  earlier copy's preview). Picking goes copy by copy, each finished copy is previewed straight
+  away so the next one can attach to it, and Preview/Create only rebuild what changed.
 
 ## [v1.0.0] - 2026-12-03 - First release
 

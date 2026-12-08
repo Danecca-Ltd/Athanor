@@ -136,7 +136,7 @@ tr.sub-row.varies td.sub-name { color: #dcdcaa; }
   <table><tbody id="subs-body"><tr><td class="hint">Waiting for Fusion&#8230;</td></tr></tbody></table>
 
   <div class="section-title">COPIES <span class="spacer"></span>
-    <button class="tool-btn" id="pick-all-btn" title="Start at the first empty cell and pick down its column; Esc stops">Pick &#9654;</button>
+    <button class="tool-btn" id="pick-all-btn" title="Pick copy by copy: every varied reference of a copy, then the next. Each finished copy is previewed so the next one can attach to it. Esc stops">Pick &#9654;</button>
     <button class="tool-btn" id="add-row-btn">+ Copy</button>
   </div>
   <div id="copies-wrap"></div>
@@ -197,15 +197,16 @@ function renderCopies() {
   document.getElementById('pick-all-btn').disabled = !vs.length;
   document.getElementById('add-row-btn').disabled = !vs.length;
   if (!vs.length) {
-    wrap.innerHTML = '<div class="hint">Mark at least one constraint as Varies, then click its column header and ' +
-      'click each copy\'s reference in the viewport (Esc stops), or click &#8776; Similar to find them all.</div>';
+    wrap.innerHTML = '<div class="hint">Mark at least one constraint as Varies, then click Pick &#9654; and ' +
+      'click each copy\'s references in the viewport, copy by copy (Esc stops). Each finished copy is previewed, ' +
+      'so the next copy can attach to it. Or click &#8776; Similar to find them all.</div>';
     return;
   }
   var head = '<tr><th>#</th>';
   vs.forEach(function (s) {
     s.slots.forEach(function (slot, k) {
       head += '<th class="sub-col" data-act="col" data-sub="' + esc(s.id) + '" data-slot="' + k +
-        '" title="Click, then click each copy\'s ' + esc(slot) + ' in the viewport. Esc stops.">&#9654; ' +
+        '" title="Start picking at this column\'s first empty cell; picking then goes copy by copy. Esc stops.">&#9654; ' +
         esc(s.name) + ': ' + esc(slot) +
         ' <button class="sim-btn" data-act="similar" data-sub="' + esc(s.id) + '" data-slot="' + k +
         '" title="Find every unused ' + esc(slot) + ' like the original and fill this column. ' +
@@ -335,6 +336,10 @@ window.fusionJavaScriptHandler = {
       renderAll();
     } else if (action === 'status') {
       setStatus(data.message || '');
+    } else if (action === 'resume') {
+      // A copy was just previewed; carry on picking (outside this callback).
+      beginPicking();
+      setTimeout(function () { send('resume_pick'); }, 0);
     }
     return 'OK';
   }
