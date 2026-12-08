@@ -53,7 +53,7 @@ def _addins_install_path():
         return ''
     return os.path.join(base, 'Autodesk', 'ApplicationPlugins')
 
-PETRIFY_VERSION = '2.1.0'
+PETRIFY_VERSION = '2.2.0'
 
 # Command IDs keep the add-in's former name (Shrinkwrap) so Fusion toolbar
 # customisations made before the rename keep working. Don't rename them.
@@ -124,6 +124,8 @@ INPUT_MASS_SOURCE = 'mass_source'
 INPUT_MASS = 'manual_mass'
 INPUT_INFO = 'info'
 INPUT_COLORS = 'keep_colors'
+INPUT_FLATTEN = 'flatten'
+FLATTEN_LABEL = 'Delete source bodies and clear timeline'
 FILL_SEALED = 'Sealed cavities only'
 FILL_ENVELOPE = 'Envelope (fill all internals)'
 MASS_FROM_MODEL = 'Inherit from model'
@@ -132,6 +134,32 @@ MASS_MANUAL = 'Set manually'
 # Dialog choices remembered between runs in this Fusion session.
 _last_options = {'add_com': True, 'envelope': False, 'detail': DETAIL_COARSE,
                  'wall': DEFAULT_WALL, 'manual': False, 'mass': None, 'colors': True}
+
+# Choices remembered across Fusion sessions (only "flatten" so far).
+SETTINGS_FILE = os.path.join(LOG_DIR, 'settings.json')
+
+
+def _load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_setting(key, value):
+    data = _load_settings()
+    if data.get(key) == value:
+        return
+    data[key] = value
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
+
 
 # Keep colors: a petrified face takes the appearance of the source face found
 # within this distance (cm) of a point on it.
@@ -1105,6 +1133,68 @@ def _apply_colors(design, comp, plan, progress):
     return matched, total, len(used)
 
 
+def _clear_root(root, keep):
+    """Delete everything in the root component except the bodies in keep.
+
+    Joints go first so deleting the occurrences they connect doesn't fail.
+    Returns the number of items deleted.
+    """
+    deleted = 0
+    for collection in (root.joints, root.asBuiltJoints, root.rigidGroups, root.jointOrigins,
+                       root.occurrences, root.sketches, root.constructionPoints,
+                       root.constructionAxes, root.constructionPlanes, root.meshBodies,
+                       root.bRepBodies):
+        for item in [collection.item(i) for i in range(collection.count)]:
+            if any(item == k for k in keep):
+                continue
+            try:
+                if item.deleteMe():
+                    deleted += 1
+            except Exception:
+                pass
+    return deleted
+
+
+def _flatten_to_root(design, comp, material, base_name, com_point):
+    """Turn the design into just the petrified body, in the root, with no history.
+
+    Switches to direct modeling (which drops the timeline), moves the petrified
+    bodies into the root component, deletes everything else (source components,
+    their joints, root bodies, sketches and construction geometry, and the
+    petrified component), then switches back to parametric modeling.
+    Returns (bodies kept, items deleted).
+    """
+    root = design.rootComponent
+    if _is_parametric(design):
+        design.designType = adsk.fusion.DesignTypes.DirectDesignType
+
+    kept = []
+    for body in [comp.bRepBodies.item(i) for i in range(comp.bRepBodies.count)]:
+        moved = body.moveToComponent(root)
+        if not moved:
+            raise PetrifyError('Could not move the petrified body to the root component.')
+        kept.append(moved)
+
+    deleted = _clear_root(root, kept)
+
+    for i, body in enumerate(kept):
+        body.name = base_name if i == 0 else f'{base_name} {i + 1}'
+    try:
+        root.material = material
+    except Exception:
+        pass
+    if com_point:
+        try:
+            cp = _add_com_point_direct(root, com_point)
+            if cp:
+                cp.name = COM_POINT_NAME
+        except Exception:
+            pass
+
+    design.designType = adsk.fusion.DesignTypes.ParametricDesignType
+    return len(kept), deleted
+
+
 def _replace_body(design, body, new_root_space):
     """Give body the geometry of new_root_space (a root-space temporary body).
 
@@ -1268,11 +1358,13 @@ def _density_g_cm3(mass, bodies):
 # The two modes
 # ----------------------------------------------------------------------------
 
-def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colors=True):
+def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colors=True,
+                 flatten=False):
     """Assembly mode. Returns a summary message, or None if cancelled.
 
     add_com: create the "Center of mass" point.
     keep_colors: give the petrified faces the appearances of their source faces.
+    flatten: then leave only the petrified body, in the root, with a clear timeline.
     envelope: also fill everything enclosed along X, Y and Z (leak tolerant).
     detail: envelope detail level, a key of DETAIL_CELLS.
     wall: envelope wall thickness in cm.
@@ -1363,8 +1455,20 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
             return None
         _log(f'Colors: {colors[0]} of {colors[1]} faces matched, {colors[2]} appearances')
 
+    density = _density_g_cm3(mass, comp.bRepBodies)
+    if flatten:
+        _log('Deleting source bodies and clearing the timeline')
+        with timings.phase('Clear'):
+            kept, deleted = _flatten_to_root(design, comp, material, base_name,
+                                             com_point if has_com else None)
+        _log(f'Flattened: {kept} bodies kept in the root, {deleted} items deleted')
+        first = (f'The design is now the petrified body "{base_name}" alone, with a clear '
+                 f'timeline ({deleted} source items deleted).')
+    else:
+        first = f'Created component "{comp.name}".'
+
     lines = [
-        f'Created component "{comp.name}".',
+        first,
         '',
         f'Bodies united: {len(bodies) - len(failed) - len(skipped)} of {len(bodies)}',
         f'Sealed cavities filled: {cavities}',
@@ -1375,7 +1479,7 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         f'Original mass: {model_mass:.6g} kg',
         f'Petrified mass: {mass:.6g} kg'
         + (' (set manually)' if manual_mass is not None else ''),
-        f'Material "{material.name}": {_density_g_cm3(mass, comp.bRepBodies):.6g} g/cm³',
+        f'Material "{material.name}": {density:.6g} g/cm³',
     ]
     if colors:
         lines.append(f'Colors kept: {colors[0]} of {colors[1]} faces '
@@ -1530,6 +1634,7 @@ def _read_options(inputs):
     """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None, keep_colors)."""
     add_com = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COM)).value
     keep_colors = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COLORS)).value
+    flatten = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_FLATTEN)).value
     envelope = _envelope_selected(inputs)
     detail_input = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_DETAIL))
     detail = detail_input.selectedItem.name if detail_input.selectedItem else DETAIL_COARSE
@@ -1537,7 +1642,7 @@ def _read_options(inputs):
     manual_mass = None
     if _manual_selected(inputs):
         manual_mass = adsk.core.ValueCommandInput.cast(inputs.itemById(INPUT_MASS)).value
-    return add_com, envelope, detail, wall, manual_mass, keep_colors
+    return add_com, envelope, detail, wall, manual_mass, keep_colors, flatten
 
 
 class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
@@ -1548,7 +1653,7 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
         ui = _app().userInterface
         log_line = ''
         try:
-            add_com, envelope, detail, wall, manual_mass, keep_colors = \
+            add_com, envelope, detail, wall, manual_mass, keep_colors, flatten = \
                 _read_options(args.command.commandInputs)
             _last_options['envelope'] = envelope
             _last_options['detail'] = detail
@@ -1568,8 +1673,9 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
                 else:
                     _last_options['add_com'] = add_com
                     _last_options['colors'] = keep_colors
+                    _save_setting('flatten', flatten)
                     summary = _run_petrify(design, add_com, envelope, detail, wall,
-                                           manual_mass, keep_colors)
+                                           manual_mass, keep_colors, flatten)
                 if summary is None:
                     _log('Cancelled by user; changes rolled back.')
 
@@ -1682,6 +1788,16 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
                 'Each face of the petrified body takes the appearance of the part face it '
                 'came from. Filled cavities and envelope faces take the most common one. '
                 'Adds a few seconds on large assemblies.')
+
+            flatten = inputs.addBoolValueInput(INPUT_FLATTEN, FLATTEN_LABEL, True, '',
+                                               bool(_load_settings().get('flatten')) and not single)
+            flatten.isEnabled = not single
+            flatten.tooltip = 'Leave only the petrified body, in the root component, with no history.'
+            flatten.tooltipDescription = (
+                'After petrifying, deletes all source components, root bodies, joints, sketches '
+                'and construction geometry, moves the petrified body into the root component '
+                'and clears the timeline. The design becomes a single-body part.<br><br>'
+                'One Undo restores everything. This choice is remembered.')
 
             manual = _last_options['manual']
             source = inputs.addRadioButtonGroupCommandInput(INPUT_MASS_SOURCE, 'Mass')

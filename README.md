@@ -8,7 +8,7 @@ alchemist's furnace, where one substance was turned into another.
 
 | Tool | Where | What it does |
 |---|---|---|
-| **Petrify** | Solid > Modify | Turns the visible assembly into one solid body in a new component. Internal cavities are filled and the material density is tuned so the body weighs what the assembly weighs (or a mass you type). With Keep colors on, each face keeps the color of the part it came from. On a single-body design it fills that body's cavities in place. One undo step. |
+| **Petrify** | Solid > Modify | Turns the visible assembly into one solid body in a new component. Internal cavities are filled and the material density is tuned so the body weighs what the assembly weighs (or a mass you type). With Keep colors on, each face keeps the color of the part it came from. With Delete source bodies and clear timeline on, the design becomes just the petrified body, with a clear timeline. On a single-body design it fills that body's cavities in place. One undo step. |
 | **Say Mass** | Solid > Modify | Gives the selected bodies a target mass by tuning a copy of their material's density. |
 | **Supplant** | Solid > Assemble | Replaces one component with another. Lists every joint and constraint on the original; you pick the matching face or edge on the replacement in the viewport, and Supplant rebuilds them all on the replacement and removes the original. One undo step. |
 | **Proliferate** | Solid > Assemble | Duplicates a jointed component onto matching joint origins (with *Select similar* to find matching holes by diameter), or duplicates a constrained component with its constraints, where each constraint keeps a constant reference or takes a new one per copy. One undo step. |
@@ -34,5 +34,5 @@ Athanor.bundle/
     proliferate/        Proliferate
 ```
 
-The tool code is taken from Danecca's internal ConFusion suite (v4.4.0). The command IDs are
+The tool code is taken from Danecca's internal ConFusion suite (v4.5.0). The command IDs are
 unchanged, so Athanor and ConFusion must not be installed together.

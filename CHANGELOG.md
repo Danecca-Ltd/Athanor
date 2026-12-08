@@ -1,11 +1,15 @@
 # Changelog
 
-## [v1.0.1] - 2026-12-08 - Petrify keeps colors
+## [v1.0.1] - 2026-12-08 - Petrify keeps colors, can clear the design
 
 - Petrify 2.1.0: new **Keep colors** option (on by default). Each face of the petrified body
   takes the appearance of the part face it came from, including face colors from imported
   STEP models. Faces with no source part (filled cavities, envelope fill) show the color
   covering the most area. Assembly mode only.
+- Petrify 2.2.0: new **Delete source bodies and clear timeline** option (off by default,
+  remembered once ticked). After petrifying, the design becomes the petrified body alone in
+  the root component, with source components, joints, sketches and construction geometry
+  deleted and the timeline cleared to one Base Feature. Assembly mode only.
 
 ## [v1.0.0] - 2026-12-03 - First release
 

@@ -68,6 +68,9 @@ Your original design is never changed, and the whole run is one undo step.</p>
   <li>Leave <b>Keep colors</b> ticked to give each face of the result the color of the part it came from.
       Filled cavities and envelope faces take the most common color.</li>
   <li>Optionally tick <b>Copy center of mass</b> to add a <i>Center of mass</i> construction point.</li>
+  <li>Optionally tick <b>Delete source bodies and clear timeline</b>. After petrifying, the design becomes the petrified
+      body alone: source components, joints, sketches and construction geometry are deleted, the body moves into the root
+      component and the timeline is cleared (Fusion keeps one Base Feature holding the geometry). Once ticked, the option stays ticked.</li>
   <li>Click OK. The result is a new component, <i>&lt;name&gt; petrified</i>, with its own material
       whose density is set so the body weighs exactly the target mass.</li>
 </ol>
