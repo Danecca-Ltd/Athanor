@@ -4,7 +4,7 @@
 	AutodeskProduct="Fusion360"
 	Name="Athanor"
 	Description="Petrify, Say Mass, Supplant and Proliferate: assembly tools for Fusion"
-	AppVersion="1.0.0"
+	AppVersion="1.0.1"
 	Author="Danecca Ltd"
 	AppNameSpace="com.danecca.athanor"
 	OnlineDocumentation=""
@@ -20,7 +20,7 @@
 
 	<Components>
 		<RuntimeRequirements SupportPath="./Contents" OS="win64|mac" Platform="Fusion360" SeriesMin="" />
-		<ComponentEntry AppName="Athanor" Version="1.0.0" ModuleName="./Contents/Athanor.manifest" AppDescription="Petrify, Say Mass, Supplant and Proliferate: assembly tools for Fusion" />
+		<ComponentEntry AppName="Athanor" Version="1.0.1" ModuleName="./Contents/Athanor.manifest" AppDescription="Petrify, Say Mass, Supplant and Proliferate: assembly tools for Fusion" />
 	</Components>
 
 </ApplicationPackage>

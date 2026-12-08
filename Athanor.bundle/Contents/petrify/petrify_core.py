@@ -53,7 +53,7 @@ def _addins_install_path():
         return ''
     return os.path.join(base, 'Autodesk', 'ApplicationPlugins')
 
-PETRIFY_VERSION = '2.0.1'
+PETRIFY_VERSION = '2.1.0'
 
 # Command IDs keep the add-in's former name (Shrinkwrap) so Fusion toolbar
 # customisations made before the rename keep working. Don't rename them.
@@ -123,6 +123,7 @@ INPUT_WALL = 'wall_thickness'
 INPUT_MASS_SOURCE = 'mass_source'
 INPUT_MASS = 'manual_mass'
 INPUT_INFO = 'info'
+INPUT_COLORS = 'keep_colors'
 FILL_SEALED = 'Sealed cavities only'
 FILL_ENVELOPE = 'Envelope (fill all internals)'
 MASS_FROM_MODEL = 'Inherit from model'
@@ -130,7 +131,11 @@ MASS_MANUAL = 'Set manually'
 
 # Dialog choices remembered between runs in this Fusion session.
 _last_options = {'add_com': True, 'envelope': False, 'detail': DETAIL_COARSE,
-                 'wall': DEFAULT_WALL, 'manual': False, 'mass': None}
+                 'wall': DEFAULT_WALL, 'manual': False, 'mass': None, 'colors': True}
+
+# Keep colors: a petrified face takes the appearance of the source face found
+# within this distance (cm) of a point on it.
+COLOR_TOLERANCE = 1e-3
 
 handlers = []  # Keeps event handlers alive (see the development guide, section 5)
 
@@ -952,6 +957,154 @@ def _create_output(design, body, base_name, com_point):
     return occ, comp, com is not None
 
 
+def _source_appearance(face):
+    """The appearance a source face (a proxy in root context) is shown with.
+
+    A face's own appearance wins; otherwise an occurrence override up the
+    assembly path (nearest first) beats the body's or material's appearance.
+    """
+    shown = face.appearance
+    try:
+        source = face.appearanceSourceType
+    except Exception:
+        source = None
+    if source in (adsk.core.AppearanceSourceTypes.FaceAppearanceSource,
+                  adsk.core.AppearanceSourceTypes.OverrideAppearanceSource,
+                  adsk.core.AppearanceSourceTypes.OccurrenceAppearanceSource):
+        return shown
+    occ = face.assemblyContext
+    while occ:
+        try:
+            if occ.appearance:
+                return occ.appearance
+        except Exception:
+            pass
+        occ = occ.assemblyContext
+    return shown
+
+
+def _design_appearance(design, appearance, cache):
+    """appearance as an appearance of this design (copied in if needed), or None.
+
+    Looked up by name: imported (STEP) colors all share the id "PrismOpaque".
+    """
+    key = appearance.name
+    if key not in cache:
+        found = None
+        for lookup in (lambda: design.appearances.itemByName(appearance.name),
+                       lambda: design.appearances.addByCopy(appearance, appearance.name)):
+            try:
+                found = lookup()
+            except Exception:
+                found = None
+            if found:
+                break
+        cache[key] = found
+    return cache[key]
+
+
+def _match_colors(design, occ, progress):
+    """For each petrified body, the appearance of the source face behind each face.
+
+    The source face is the visible non-Petrify face found at a point on the
+    petrified face. Returns a list with one (main, [(face index, appearance)],
+    face count) per body, main being the appearance covering the most area,
+    or None if cancelled.
+    """
+    root = design.rootComponent
+    face_type = adsk.fusion.BRepEntityTypes.BRepFaceEntityType
+    cache = {}
+    plan = []
+    for body in occ.bRepBodies:
+        faces = list(body.faces)
+        progress.show(CMD_NAME, 'Matching colors: face %v of %m', 0, len(faces))
+        chosen = []          # (face index, appearance)
+        area = {}            # appearance name -> (area, appearance)
+        for i, face in enumerate(faces):
+            if i % PROGRESS_EVERY == 0:
+                progress.progressValue = i
+                adsk.doEvents()
+                if progress.wasCancelled:
+                    return None
+            try:
+                found = root.findBRepUsingPoint(face.pointOnFace, face_type,
+                                                COLOR_TOLERANCE, True)
+            except Exception:
+                continue
+            for candidate in found:
+                ctx = candidate.assemblyContext
+                if ctx and _is_output_occurrence(ctx):
+                    continue
+                shown = _source_appearance(candidate)
+                appearance = _design_appearance(design, shown, cache) if shown else None
+                if appearance:
+                    chosen.append((i, appearance))
+                    a, _ = area.get(appearance.name, (0.0, appearance))
+                    area[appearance.name] = (a + face.area, appearance)
+                break
+        main = max(area.values(), key=lambda v: v[0])[1] if area else None
+        plan.append((main, chosen, len(faces)))
+    return plan
+
+
+def _apply_colors(design, comp, plan, progress):
+    """Apply a _match_colors plan to comp's bodies.
+
+    The body gets its main appearance and only faces that differ get a face
+    appearance; faces with no source (cavity and envelope fill) show the
+    body's. In a parametric design this is done while editing the output's
+    base feature, which is many times faster than editing faces outside it.
+    Returns (faces matched, faces total, appearances used), or None if cancelled.
+    """
+    base_feature = None
+    if _is_parametric(design) and comp.features.baseFeatures.count:
+        base_feature = comp.features.baseFeatures.item(0)
+        base_feature.startEdit()
+        bodies = base_feature.bodies
+        if bodies.count != len(plan):
+            base_feature.finishEdit()
+            base_feature = None
+    if base_feature is None:
+        bodies = comp.bRepBodies
+
+    matched = total = 0
+    used = set()
+    try:
+        for k, (main, chosen, count) in enumerate(plan):
+            total += count
+            matched += len(chosen)
+            if main is None or k >= bodies.count:
+                continue
+            body = bodies.item(k)
+            if base_feature is None:
+                body.appearance = main
+            used.add(main.name)
+            odd = [(i, a) for i, a in chosen if a.name != main.name]
+            progress.show(CMD_NAME, 'Applying colors: face %v of %m', 0, max(len(odd), 1))
+            faces = body.faces
+            for n, (i, appearance) in enumerate(odd):
+                if n % PROGRESS_EVERY == 0:
+                    progress.progressValue = n
+                    adsk.doEvents()
+                    if progress.wasCancelled:
+                        return None
+                try:
+                    faces.item(i).appearance = appearance
+                    used.add(appearance.name)
+                except Exception:
+                    pass
+    finally:
+        if base_feature:
+            base_feature.finishEdit()
+    if base_feature:
+        # A body appearance set while editing the base feature doesn't survive
+        # finishEdit; face appearances do. Set the body's afterwards.
+        for k, (main, _chosen, _count) in enumerate(plan):
+            if main is not None and k < comp.bRepBodies.count:
+                comp.bRepBodies.item(k).appearance = main
+    return matched, total, len(used)
+
+
 def _replace_body(design, body, new_root_space):
     """Give body the geometry of new_root_space (a root-space temporary body).
 
@@ -1115,10 +1268,11 @@ def _density_g_cm3(mass, bodies):
 # The two modes
 # ----------------------------------------------------------------------------
 
-def _run_petrify(design, add_com, envelope, detail, wall, manual_mass):
+def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colors=True):
     """Assembly mode. Returns a summary message, or None if cancelled.
 
     add_com: create the "Center of mass" point.
+    keep_colors: give the petrified faces the appearances of their source faces.
     envelope: also fill everything enclosed along X, Y and Z (leak tolerant).
     detail: envelope detail level, a key of DETAIL_CELLS.
     wall: envelope wall thickness in cm.
@@ -1193,6 +1347,22 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass):
         mass = _tune_density(material, assign,
                              lambda: comp.getPhysicalProperties(ACCURACY).mass, target_mass)
 
+    colors = None
+    if keep_colors:
+        _log('Transferring colors')
+        progress = ui.createProgressDialog()
+        progress.isCancelButtonShown = True
+        try:
+            with timings.phase('Colors'):
+                plan = _match_colors(design, occ, progress)
+                if plan is not None:
+                    colors = _apply_colors(design, comp, plan, progress)
+        finally:
+            progress.hide()
+        if colors is None:
+            return None
+        _log(f'Colors: {colors[0]} of {colors[1]} faces matched, {colors[2]} appearances')
+
     lines = [
         f'Created component "{comp.name}".',
         '',
@@ -1207,6 +1377,9 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass):
         + (' (set manually)' if manual_mass is not None else ''),
         f'Material "{material.name}": {_density_g_cm3(mass, comp.bRepBodies):.6g} g/cm³',
     ]
+    if colors:
+        lines.append(f'Colors kept: {colors[0]} of {colors[1]} faces '
+                     f'({colors[2]} appearances)')
     if com_point:
         lines.append(f'Center of mass (mm): {com_point.x * 10:.3f}, '
                      f'{com_point.y * 10:.3f}, {com_point.z * 10:.3f}')
@@ -1354,8 +1527,9 @@ def _envelope_selected(inputs):
 
 
 def _read_options(inputs):
-    """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None)."""
+    """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None, keep_colors)."""
     add_com = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COM)).value
+    keep_colors = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COLORS)).value
     envelope = _envelope_selected(inputs)
     detail_input = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_DETAIL))
     detail = detail_input.selectedItem.name if detail_input.selectedItem else DETAIL_COARSE
@@ -1363,7 +1537,7 @@ def _read_options(inputs):
     manual_mass = None
     if _manual_selected(inputs):
         manual_mass = adsk.core.ValueCommandInput.cast(inputs.itemById(INPUT_MASS)).value
-    return add_com, envelope, detail, wall, manual_mass
+    return add_com, envelope, detail, wall, manual_mass, keep_colors
 
 
 class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
@@ -1374,7 +1548,7 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
         ui = _app().userInterface
         log_line = ''
         try:
-            add_com, envelope, detail, wall, manual_mass = \
+            add_com, envelope, detail, wall, manual_mass, keep_colors = \
                 _read_options(args.command.commandInputs)
             _last_options['envelope'] = envelope
             _last_options['detail'] = detail
@@ -1393,8 +1567,9 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
                     summary = _run_refill(design, single, envelope, detail, wall, manual_mass)
                 else:
                     _last_options['add_com'] = add_com
+                    _last_options['colors'] = keep_colors
                     summary = _run_petrify(design, add_com, envelope, detail, wall,
-                                              manual_mass)
+                                           manual_mass, keep_colors)
                 if summary is None:
                     _log('Cancelled by user; changes rolled back.')
 
@@ -1498,6 +1673,15 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
             com = inputs.addBoolValueInput(INPUT_COM, 'Copy center of mass', True, '',
                                            _last_options['add_com'] and not single)
             com.isEnabled = not single
+
+            colors = inputs.addBoolValueInput(INPUT_COLORS, 'Keep colors', True, '',
+                                              _last_options['colors'] and not single)
+            colors.isEnabled = not single
+            colors.tooltip = 'Give the petrified body the colors of the original parts.'
+            colors.tooltipDescription = (
+                'Each face of the petrified body takes the appearance of the part face it '
+                'came from. Filled cavities and envelope faces take the most common one. '
+                'Adds a few seconds on large assemblies.')
 
             manual = _last_options['manual']
             source = inputs.addRadioButtonGroupCommandInput(INPUT_MASS_SOURCE, 'Mass')
