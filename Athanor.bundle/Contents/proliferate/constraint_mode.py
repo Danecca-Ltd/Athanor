@@ -10,6 +10,7 @@ nativeObject.createForAssemblyContext; only the varying references come from pic
 from __future__ import annotations
 
 import json
+import pathlib
 import os
 import traceback
 from typing import Optional
@@ -799,7 +800,7 @@ def _open_palette() -> None:
     if _palette is None:
         html = os.path.join(os.path.dirname(__file__), "resources", "constraints", "index.html")
         _palette = ui.palettes.add(PALETTE_ID, PALETTE_TITLE,
-                                   "file:///" + html.replace("\\", "/"),
+                                   pathlib.Path(html).as_uri(),
                                    True, True, True, 380, 480, True)
         _ph = _PaletteHandler()
         _palette.incomingFromHTML.add(_ph)

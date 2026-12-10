@@ -12,6 +12,7 @@ Workflow:
 from __future__ import annotations
 
 import json
+import pathlib
 import os
 import traceback
 from typing import Optional
@@ -571,8 +572,8 @@ def _open_palette() -> None:
     _palette = palettes.itemById(PALETTE_ID)
     if _palette is None:
         html_path = os.path.join(
-            os.path.dirname(__file__), "resources", "supplant", "index.html")
-        html_url  = "file:///{}".format(html_path.replace("\\", "/"))
+            os.path.dirname(__file__), "resources", "Supplant", "index.html")
+        html_url  = pathlib.Path(html_path).as_uri()  # file:///C:/... or file:///Users/... (spaces encoded)
         _palette  = palettes.add(
             PALETTE_ID, PALETTE_TITLE, html_url,
             True, True, True, 320, 440, True)

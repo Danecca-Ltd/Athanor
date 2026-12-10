@@ -24,6 +24,9 @@
   the preview and puts the replacement back where it was.
 - Supplant moves new joints and constraints between sub-components to their earliest
   timeline position (they were left at the end).
+- Mac: Supplant and Proliferate panels load their pages through a properly formed file URL
+  (the Mac plug-in folder, "Application Support", contains a space), and the Supplant page
+  path matches the folder's case. Help text names Cmd alongside Ctrl.
 
 ## [v1.0.0] - 2026-12-03 - First release
 

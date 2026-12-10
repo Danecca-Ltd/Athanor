@@ -451,7 +451,7 @@ def _sync_targets_display(inputs: adsk.core.CommandInputs) -> None:
             if n == 0:
                 info.formattedText = (
                     "No targets selected — every match was removed from the list. "
-                    "Ctrl-click matches in the viewport to add some back."
+                    "Ctrl-click (Cmd-click on Mac) matches in the viewport to add some back."
                 )
             else:
                 comp_name = (
