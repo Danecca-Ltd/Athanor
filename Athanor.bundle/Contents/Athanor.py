@@ -16,7 +16,7 @@ import os
 import sys
 import traceback
 
-ATHANOR_VERSION = '1.0.1'
+ATHANOR_VERSION = '1.0.2'
 
 _CONTENTS = os.path.dirname(os.path.abspath(__file__))
 
