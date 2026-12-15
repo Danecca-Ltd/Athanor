@@ -1,5 +1,23 @@
 # Changelog
 
+## [v1.0.3] - 2026-12-15 - Petrify 2.3.0: much faster on big assemblies
+
+- Petrify: new **Skin only (faster)** Envelope option (off by default). Only the parts the
+  envelope rays see from outside are united; the fill stands in for everything inside. On big
+  assemblies this cuts the union from hours to minutes. A small outside part that no ray hits
+  can be left out; a finer Detail hits more of them.
+- Petrify: without Skin only, envelope runs skip every part that lies wholly inside the fill,
+  and unite the rest pair by pair instead of one at a time.
+- Petrify: the dialog shows an **estimated time** for the chosen options, learned from each run.
+- Petrify: a group of parts that won't join the rest is split and its parts tried one by one,
+  instead of all being left out. Every union is checked to still be one solid.
+- Petrify: colors are matched much faster.
+- Petrify: Fusion no longer shows "Not responding" while Petrify opens or works through large
+  assemblies.
+- Petrify: if the model's materials are denser than anything real, Petrify says so before
+  running and suggests Say Mass afterwards (information only).
+- Petrify: fixed false "Could not place" warnings for parts rotated at odd angles.
+
 ## [v1.0.2] - 2026-12-10 - Supplant timeline order, Mac paths
 
 - Supplant moves new joints and constraints between sub-components to their earliest

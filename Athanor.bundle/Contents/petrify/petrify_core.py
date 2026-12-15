@@ -53,7 +53,7 @@ def _addins_install_path():
         return ''
     return os.path.join(base, 'Autodesk', 'ApplicationPlugins')
 
-PETRIFY_VERSION = '2.2.0'
+PETRIFY_VERSION = '2.3.0'
 
 # Command IDs keep the add-in's former name (Shrinkwrap) so Fusion toolbar
 # customisations made before the rename keep working. Don't rename them.
@@ -80,6 +80,11 @@ BOX_TOLERANCE = 1e-4
 MASS_TOLERANCE = 1e-6
 # Less added volume than this (cm^3) counts as "nothing was filled".
 MIN_ADDED_VOLUME = 1e-6
+# Densest real material is osmium, 22.6 g/cm^3. Anything above this (kg/cm^3) is a
+# placeholder material (e.g. one set huge on purpose to flag "material not chosen").
+MAX_REAL_DENSITY = 0.025
+# A pair of bodies that won't unite gets this many tries with other partners.
+UNION_TRIES = 3
 
 ACCURACY = adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
 
@@ -98,6 +103,7 @@ ENVELOPE_SNAP = 0.001           # fill boundaries snap (inwards) to a 10 µm gri
 ENVELOPE_ROUND = 6              # strips float noise so equal spans compare equal
 ENVELOPE_MIN_THICKNESS = 1e-4   # ignore cells thinner than this
 PROGRESS_EVERY = 20             # rays between progress updates / cancel checks
+KEEP_ALIVE_EVERY = 50           # bodies between doEvents calls in loops over the whole design
 LOG_RAYS_EVERY = 500            # rays between envelope progress lines in the log
 
 # Run logs: one file per run, newest LOG_KEEP kept.
@@ -125,6 +131,8 @@ INPUT_MASS = 'manual_mass'
 INPUT_INFO = 'info'
 INPUT_COLORS = 'keep_colors'
 INPUT_FLATTEN = 'flatten'
+INPUT_SKIN = 'skin_only'
+INPUT_ESTIMATE = 'estimate'
 FLATTEN_LABEL = 'Delete source bodies and clear timeline'
 FILL_SEALED = 'Sealed cavities only'
 FILL_ENVELOPE = 'Envelope (fill all internals)'
@@ -133,7 +141,8 @@ MASS_MANUAL = 'Set manually'
 
 # Dialog choices remembered between runs in this Fusion session.
 _last_options = {'add_com': True, 'envelope': False, 'detail': DETAIL_COARSE,
-                 'wall': DEFAULT_WALL, 'manual': False, 'mass': None, 'colors': True}
+                 'wall': DEFAULT_WALL, 'manual': False, 'mass': None, 'colors': True,
+                 'skin': False}
 
 # Choices remembered across Fusion sessions (only "flatten" so far).
 SETTINGS_FILE = os.path.join(LOG_DIR, 'settings.json')
@@ -290,6 +299,9 @@ class _Timings:
     def total(self):
         return sum(self._seconds.values())
 
+    def seconds(self, label):
+        return self._seconds.get(label, 0.0)
+
     def summary(self):
         return ' · '.join(f'{label} {_format_seconds(s)}' for label, s in self._seconds.items())
 
@@ -348,13 +360,38 @@ def _collect_bodies(design):
 
     for body in root.bRepBodies:
         consider(body)
-    for occ in root.allOccurrences:
+    for i, occ in enumerate(root.allOccurrences):
+        _keep_alive(i)
         if _is_output_occurrence(occ):
             continue
         for body in occ.bRepBodies:
             consider(body)
 
     return bodies, counts['hidden'], counts['non_solid']
+
+
+def _keep_alive(i, every=KEEP_ALIVE_EVERY):
+    """Let Fusion process its messages every `every` steps of a long loop.
+
+    Without it, Windows shows "Fusion is not responding" after a few seconds.
+    """
+    if i % every == 0:
+        adsk.doEvents()
+
+
+def _extent(bodies):
+    """Root-space bounding box of bodies: (min [x, y, z], max [x, y, z])."""
+    mn = [math.inf] * 3
+    mx = [-math.inf] * 3
+    for i, b in enumerate(bodies):
+        _keep_alive(i)
+        box = b.boundingBox
+        lo = _box_list(box.minPoint)
+        hi = _box_list(box.maxPoint)
+        for k in range(3):
+            mn[k] = min(mn[k], lo[k])
+            mx[k] = max(mx[k], hi[k])
+    return mn, mx
 
 
 def _visible_output_bodies(design):
@@ -365,13 +402,22 @@ def _visible_output_bodies(design):
     return bodies
 
 
-def _find_single_body(design):
+def _face_count(bodies):
+    total = 0
+    for i, b in enumerate(bodies):
+        _keep_alive(i)
+        total += b.faces.count
+    return total
+
+
+def _find_single_body(design, collected=None):
     """The body to refill in single-body mode, or None for assembly mode.
 
     That's the only visible solid body in the design, or, when every source
-    body is hidden, the only visible Petrify output body.
+    body is hidden, the only visible Petrify output body. collected: a
+    _collect_bodies() result to reuse.
     """
-    bodies, _hidden, _non_solid = _collect_bodies(design)
+    bodies, _hidden, _non_solid = collected or _collect_bodies(design)
     if len(bodies) == 1:
         return bodies[0]
     if bodies:
@@ -381,10 +427,17 @@ def _find_single_body(design):
 
 
 def _mass_properties(bodies):
-    """Total mass (kg) and mass-weighted centre of mass (Point3D, cm, root space)."""
+    """Mass facts of bodies, in one pass over their physical properties.
+
+    Returns (total mass kg, mass-weighted centre of mass Point3D in root space or
+    None, impossible densities). The last lists materials denser than any real one:
+    [(material name, g/cm^3, body count, kg)], heaviest first.
+    """
     total = 0.0
     sx = sy = sz = 0.0
-    for body in bodies:
+    found = {}
+    for i, body in enumerate(bodies):
+        _keep_alive(i)
         props = body.getPhysicalProperties(ACCURACY)
         m = props.mass
         c = props.centerOfMass
@@ -392,9 +445,15 @@ def _mass_properties(bodies):
         sx += m * c.x
         sy += m * c.y
         sz += m * c.z
+        if props.density > MAX_REAL_DENSITY:
+            name = body.material.name if body.material else '(no material)'
+            entry = found.setdefault(name, [props.density * 1000, 0, 0.0])
+            entry[1] += 1
+            entry[2] += m
+    odd = sorted(((n, d, c, m) for n, (d, c, m) in found.items()), key=lambda r: -r[3])
     if total <= 0:
-        return 0.0, None
-    return total, adsk.core.Point3D.create(sx / total, sy / total, sz / total)
+        return 0.0, None, odd
+    return total, adsk.core.Point3D.create(sx / total, sy / total, sz / total), odd
 
 
 def _body_label(body):
@@ -407,11 +466,6 @@ def _body_label(body):
 # Building the petrified geometry
 # ----------------------------------------------------------------------------
 
-def _same_box(a, b):
-    return (a.minPoint.distanceTo(b.minPoint) < BOX_TOLERANCE and
-            a.maxPoint.distanceTo(b.maxPoint) < BOX_TOLERANCE)
-
-
 def _path_transform(occ):
     """Occurrence-to-root transform built by walking the assembly path."""
     m = adsk.core.Matrix3D.create()
@@ -423,25 +477,46 @@ def _path_transform(occ):
     return m
 
 
+def _box_within(inner, outer, tol=BOX_TOLERANCE):
+    return all(o - tol <= i for i, o in zip(_box_list(inner.minPoint), _box_list(outer.minPoint))) and \
+        all(i <= o + tol for i, o in zip(_box_list(inner.maxPoint), _box_list(outer.maxPoint)))
+
+
+def _box_list(point):
+    return (point.x, point.y, point.z)
+
+
+def _sits_where(candidate, body):
+    """True if a temporary copy sits where the (root-space) proxy body does.
+
+    Compares the first vertex: a proxy's bounding box is its component box
+    transformed and re-boxed, so for a part rotated by an odd angle it is
+    looser than the copy's own box and box equality never holds. Bodies
+    without vertices (a sphere) fall back to "copy's box within the proxy's".
+    """
+    if body.vertices.count and candidate.vertices.count:
+        return body.vertices.item(0).geometry.distanceTo(
+            candidate.vertices.item(0).geometry) < BOX_TOLERANCE
+    return _box_within(candidate.boundingBox, body.boundingBox)
+
+
 def _root_space_copy(tbm, body):
     """Temporary copy of a (possibly proxy) body, positioned in root space.
 
     Whether TemporaryBRepManager.copy() of a proxy already applies the
-    occurrence transform isn't documented, so check against the proxy's
-    bounding box (which is in root space) and transform only if needed.
+    occurrence transform isn't documented (in Fusion 2707 it does), so check
+    the copy against the proxy and transform only if needed.
     """
     tmp = tbm.copy(body)
     if tmp is None:
         return None
     occ = body.assemblyContext
-    target_box = body.boundingBox
-    if occ is None or _same_box(tmp.boundingBox, target_box):
+    if occ is None or _sits_where(tmp, body):
         return tmp
 
     for transform in (occ.transform2, _path_transform(occ)):
         candidate = tbm.copy(body)
-        if candidate and tbm.transform(candidate, transform) and \
-                _same_box(candidate.boundingBox, target_box):
+        if candidate and tbm.transform(candidate, transform) and _sits_where(candidate, body):
             return candidate
 
     _log(f'Could not place "{body.name}" in {occ.fullPathName}; using untransformed copy')
@@ -538,55 +613,183 @@ def _clear_pending():
         pass
 
 
+class _Piece:
+    """A temporary body being built up, and the source bodies it holds."""
+
+    def __init__(self, body, labels):
+        self.body = body
+        self.labels = labels
+        self.fails = 0
+
+    def name(self):
+        if len(self.labels) == 1:
+            return f'"{self.labels[0]}"'
+        return f'"{self.labels[0]}" (+{len(self.labels) - 1} more)'
+
+
+def _spatial_key(box, lo, span):
+    """Morton (Z-order) code of a box centre, so neighbours in the list are neighbours in space."""
+    code = 0
+    cells = []
+    for k, (a, b) in enumerate(zip(_box_list(box.minPoint), _box_list(box.maxPoint))):
+        t = ((a + b) / 2 - lo[k]) / span[k] if span[k] > 0 else 0.0
+        cells.append(min(1023, max(0, int(t * 1024))))
+    for bit in range(10):
+        for k in range(3):
+            code |= ((cells[k] >> bit) & 1) << (3 * bit + k)
+    return code
+
+
+def _unite(tbm, a, b):
+    """Unite piece b into piece a. False (and a unchanged) if the boolean fails or breaks the solid.
+
+    The piece with fewer faces is the target, so the backup copy stays cheap.
+    """
+    if a.body.faces.count > b.body.faces.count:
+        a, b = b, a
+    backup = tbm.copy(a.body)
+    ok = _boolean(tbm, a.body, b.body, adsk.fusion.BooleanTypes.UnionBooleanType)
+    if ok and not a.body.isSolid:
+        _log('    result was not a valid solid; undone')
+        ok = False
+    if not ok:
+        a.body = backup
+        return None
+    return _Piece(a.body, a.labels + b.labels)
+
+
 def _union_bodies(tbm, bodies, progress, design_key, skip):
     """Unite all bodies into one temporary body, leaving out labels in skip.
 
+    Unites neighbouring pairs, then pairs of pairs, like a tournament, so each
+    boolean works on small pieces instead of adding body after body to one
+    ever-growing result (the last of 5,782 bodies took 8 s each that way).
+    Every union must leave a valid solid; a pair that won't unite is retried
+    with other partners, and a body that keeps failing is left out.
+
     Returns (result_body, failed_names, skipped_names). result_body is None if
-    cancelled.
+    cancelled or nothing could be copied.
     """
-    result = None
     failed = []
     skipped = []
+    pieces = []
+    sources = {}        # label -> source body, to split a group that won't unite
     n = len(bodies)
+
+    def cancelled():
+        adsk.doEvents()
+        if progress.wasCancelled:
+            _log('Union cancelled by user.')
+            return True
+        return False
+
     try:
+        progress.message = 'Copying body %v of %m'
+        progress.maximumValue = max(1, n)
         for i, body in enumerate(bodies):
             progress.progressValue = i
-            adsk.doEvents()
-            if progress.wasCancelled:
-                _log('Union cancelled by user.')
+            if i % 20 == 0 and cancelled():
                 return None, failed, skipped
-
-            # Logged before the slow calls, so a freeze leaves this as the last line.
             label = _body_label(body)
             if label in skip:
                 skipped.append(label)
-                _log(f'Union {i + 1}/{n}: "{label}" SKIPPED (froze Fusion in an earlier run)')
+                _log(f'Copy {i + 1}/{n}: "{label}" SKIPPED (froze Fusion in an earlier run)')
                 continue
-            _log(f'Union {i + 1}/{n}: "{label}" ({_describe_body(body)})')
-            _mark_pending(design_key, label)
-            start = time.perf_counter()
             tmp = _root_space_copy(tbm, body)
             if tmp is None:
                 failed.append(label)
-                _log(f'  copy FAILED')
+                _log(f'Copy {i + 1}/{n}: "{label}" copy FAILED')
                 continue
-            if result is None:
-                result = tmp
-                _log(f'  first body ({time.perf_counter() - start:.2f} s)')
-                continue
-            backup = tbm.copy(result)
-            if _boolean(tbm, result, tmp, adsk.fusion.BooleanTypes.UnionBooleanType):
-                _log(f'  united ({time.perf_counter() - start:.2f} s); '
-                     f'result now {result.faces.count} faces')
-            else:
-                result = backup
-                failed.append(label)
-                _log(f'  union FAILED ({time.perf_counter() - start:.2f} s); body left out')
+            pieces.append(_Piece(tmp, [label]))
+            sources[label] = body
+        _log(f'Copied {len(pieces)} bodies')
+        if not pieces:
+            return None, failed, skipped
+
+        lo = [min(_box_list(p.body.boundingBox.minPoint)[k] for p in pieces) for k in range(3)]
+        hi = [max(_box_list(p.body.boundingBox.maxPoint)[k] for p in pieces) for k in range(3)]
+        span = [b - a for a, b in zip(lo, hi)]
+        pieces.sort(key=lambda p: _spatial_key(p.body.boundingBox, lo, span))
+
+        total = len(pieces) - 1
+        done = 0
+        rnd = 0
+        progress.message = 'Uniting: %v of %m'
+        progress.maximumValue = max(1, total)
+        while len(pieces) > 1:
+            rnd += 1
+            _log(f'Union round {rnd}: {len(pieces)} pieces')
+            nxt, retry = [], []
+            for k in range(0, len(pieces) - 1, 2):
+                progress.progressValue = done
+                if cancelled():
+                    return None, failed, skipped
+                a, b = pieces[k], pieces[k + 1]
+                # Logged before the slow call, so a freeze leaves this as the last line. The
+                # freeze marker names b's first body: exact in round 1, a best guess later.
+                _log(f'Union {done + 1}/{total}: {a.name()} + {b.name()}')
+                _mark_pending(design_key, b.labels[0])
+                start = time.perf_counter()
+                united = _unite(tbm, a, b)
+                if united:
+                    done += 1
+                    nxt.append(united)
+                    _log(f'  united ({time.perf_counter() - start:.2f} s); '
+                         f'{united.body.faces.count} faces')
+                    continue
+                _log(f'  union FAILED ({time.perf_counter() - start:.2f} s)')
+                for p in (a, b):
+                    p.fails += 1
+                # Keep a in place, send b to the end so both meet new partners next round.
+                # Only a single body is given up on; a group keeps trying.
+                for p, dest in ((a, nxt), (b, retry)):
+                    if p.fails < UNION_TRIES or len(p.labels) > 1:
+                        dest.append(p)
+                    else:
+                        failed.extend(p.labels)
+                        total -= 1
+                        _log(f'  left out after {UNION_TRIES} failed tries: {p.name()}')
+            if len(pieces) % 2:
+                nxt.append(pieces[-1])
+            if len(nxt) + len(retry) == len(pieces):
+                # Nothing united this round: what is left won't go together.
+                pieces = nxt + retry
+                break
+            pieces = nxt + retry
     finally:
         _clear_pending()
 
-    progress.progressValue = n
-    return result, failed, skipped
+    if len(pieces) > 1:
+        # Pieces that won't join the biggest: usually one body in a group is the culprit, so
+        # split each group back into its bodies and add them to the biggest one by one.
+        pieces.sort(key=lambda p: -p.body.volume)
+        main = pieces[0]
+        rest = [label for p in pieces[1:] for label in p.labels]
+        _log(f'{len(pieces) - 1} pieces would not join the biggest; '
+             f'adding their {len(rest)} bodies one by one')
+        progress.message = 'Adding leftover body %v of %m'
+        progress.maximumValue = max(1, len(rest))
+        try:
+            for i, label in enumerate(rest):
+                progress.progressValue = i
+                if cancelled():
+                    return None, failed, skipped
+                _log(f'Leftover {i + 1}/{len(rest)}: "{label}"')
+                _mark_pending(design_key, label)
+                start = time.perf_counter()
+                tmp = _root_space_copy(tbm, sources[label])
+                joined = _unite(tbm, main, _Piece(tmp, [label])) if tmp else None
+                if joined:
+                    main = joined
+                    _log(f'  united ({time.perf_counter() - start:.2f} s)')
+                else:
+                    failed.append(label)
+                    _log(f'  left out ({time.perf_counter() - start:.2f} s)')
+        finally:
+            _clear_pending()
+        pieces = [main]
+    progress.progressValue = progress.maximumValue
+    return pieces[0].body, failed, skipped
 
 
 def _union_all(tbm, bodies, what):
@@ -594,8 +797,10 @@ def _union_all(tbm, bodies, what):
 
     Much cheaper than adding them one by one to an ever-growing body. A pair
     that won't unite keeps the first body and drops the second.
+    Returns (body or None, number of pieces dropped).
     """
     bodies = [b for b in bodies if b]
+    dropped = 0
     _log(f'{what}: uniting {len(bodies)} boxes')
     while len(bodies) > 1:
         merged = []
@@ -603,12 +808,13 @@ def _union_all(tbm, bodies, what):
             backup = tbm.copy(a)
             if not _boolean(tbm, a, b, adsk.fusion.BooleanTypes.UnionBooleanType):
                 a = backup
+                dropped += 1
                 _log(f'{what}: a union failed; one piece was dropped')
             merged.append(a)
         if len(bodies) % 2:
             merged.append(bodies[-1])
         bodies = merged
-    return bodies[0] if bodies else None
+    return (bodies[0] if bodies else None), dropped
 
 
 def _fill_cavities(tbm, body):
@@ -666,12 +872,15 @@ class _RayCaster:
     or only the one body being refilled).
     """
 
-    def __init__(self, root, accept, wall, progress):
+    def __init__(self, root, accept, wall, progress, skin=None):
         self.root = root
         self.accept = accept
         self.wall = wall
         self.progress = progress
         self.count = 0
+        # If a set: collects the labels of bodies owning a first or last hit, i.e.
+        # bodies seen from outside (the "skin").
+        self.skin = skin
 
     def span(self, origin, direction, axis):
         """(lo, hi) range to fill along axis on this ray, or None if it hits nothing.
@@ -689,15 +898,35 @@ class _RayCaster:
             _log(f'  {self.count} rays cast')
         if self.progress:
             self.progress.tick(self.count)
-        hits = [_coord(hit_points.item(i), axis)
-                for i in range(faces.count) if self.accept(faces.item(i))]
-        if not hits:
+        # Only the outermost accepted hits matter. A ray through a dense assembly crosses
+        # hundreds of faces, so read just the hit positions, then ask accept() about faces
+        # from each end inwards until one counts (usually the very first one).
+        n = hit_points.count
+        if not n:
             return None
-        return _snap(min(hits) + self.wall, max(hits) - self.wall)
+        coords = [_coord(hit_points.item(i), axis) for i in range(n)]
+        if self.accept is None:
+            first = min(range(n), key=coords.__getitem__)
+            last = max(range(n), key=coords.__getitem__)
+        else:
+            order = sorted(range(n), key=coords.__getitem__)
+            first = next((i for i in order if self.accept(faces.item(i))), None)
+            if first is None:
+                return None
+            last = next(i for i in reversed(order) if self.accept(faces.item(i)))
+        if self.skin is not None:
+            for i in {first, last}:
+                self.skin.add(_body_label(faces.item(i).body))
+        return _snap(coords[first] + self.wall, coords[last] - self.wall)
 
 
-def _accept_non_output():
-    """Hit filter for assembly mode: everything except previous outputs."""
+def _accept_non_output(design=None):
+    """Hit filter for assembly mode: everything except previous outputs.
+
+    None (accept every hit, no per-face check) when the design has no previous output.
+    """
+    if design is not None and not any(_is_output_component(c) for c in design.allComponents):
+        return None
     cache = {}
 
     def accept(face):
@@ -729,9 +958,10 @@ class _RayProgress:
         self.dialog.show(CMD_NAME, 'Envelope: casting ray %v of %m', 0, max(1, total))
 
     def tick(self, count):
-        if count % PROGRESS_EVERY:
-            return
-        self.dialog.progressValue = count
+        # Let Fusion catch up after every ray: on a big assembly a ray takes ~0.3 s, and
+        # 20 rays without a break is long enough for Windows to call Fusion "not responding".
+        if count % PROGRESS_EVERY == 0:
+            self.dialog.progressValue = count
         adsk.doEvents()
         if self.dialog.wasCancelled:
             raise _Cancelled()
@@ -817,7 +1047,10 @@ def _grid_cells(nodes, nu, nv):
 
 
 def _axis_fill(tbm, caster, mn, mx, axis, cell, timings):
-    """Fill body for one axis, or None if nothing to fill."""
+    """Fill for one axis: (body or None if nothing to fill, pieces dropped, grid).
+
+    grid describes the cells, for _wholly_inside().
+    """
     u, v = [a for a in range(3) if a != axis]
     nu = max(1, int(round((mx[u] - mn[u]) / cell)))
     nv = max(1, int(round((mx[v] - mn[v]) / cell)))
@@ -837,8 +1070,11 @@ def _axis_fill(tbm, caster, mn, mx, axis, cell, timings):
                 nodes[i][j] = caster.span(_make_point(p), direction, axis)
 
     with timings.phase('Envelope boxes'):
+        cells = _grid_cells(nodes, nu, nv)
+        grid = {'axis': axis, 'u': u, 'v': v, 'mn': mn, 'du': du, 'dv': dv,
+                'nu': nu, 'nv': nv, 'cells': cells}
         boxes = []
-        for i0, i1, j0, j1, (lo, hi) in _merge_cells(_grid_cells(nodes, nu, nv), nu, nv):
+        for i0, i1, j0, j1, (lo, hi) in _merge_cells(cells, nu, nv):
             center = [0.0, 0.0, 0.0]
             center[axis] = (lo + hi) / 2
             center[u] = mn[u] + (i0 + i1 + 1) * du / 2
@@ -847,7 +1083,8 @@ def _axis_fill(tbm, caster, mn, mx, axis, cell, timings):
                 _make_point(center), _unit(u), _unit(v),
                 (i1 - i0 + 1) * du, (j1 - j0 + 1) * dv, hi - lo)
             boxes.append(tbm.createBox(obb))
-        return _union_all(tbm, boxes, f'Envelope axis {"XYZ"[axis]}')
+        body, dropped = _union_all(tbm, boxes, f'Envelope axis {"XYZ"[axis]}')
+        return body, dropped, grid
 
 
 def _envelope_fill(tbm, root, merged, accept, detail, wall, timings):
@@ -857,38 +1094,18 @@ def _envelope_fill(tbm, root, merged, accept, detail, wall, timings):
     warning), or None if cancelled.
     """
     box = merged.boundingBox
-    mn = [box.minPoint.x, box.minPoint.y, box.minPoint.z]
-    mx = [box.maxPoint.x, box.maxPoint.y, box.maxPoint.z]
-    cell = max(max(b - a for a, b in zip(mn, mx)) / DETAIL_CELLS[detail], ENVELOPE_MIN_CELL)
-
-    def nodes(u, v):
-        return (max(1, int(round((mx[u] - mn[u]) / cell))) + 1) * \
-               (max(1, int(round((mx[v] - mn[v]) / cell))) + 1)
-    total = nodes(1, 2) + nodes(0, 2) + nodes(0, 1)
-
-    progress = _RayProgress(total)
-    caster = _RayCaster(root, accept, wall, progress)
-    try:
-        fills = [_axis_fill(tbm, caster, mn, mx, axis, cell, timings) for axis in range(3)]
-    except _Cancelled:
+    built = _envelope_build(tbm, root, list(_box_list(box.minPoint)), list(_box_list(box.maxPoint)),
+                            accept, detail, wall, timings)
+    if built is None:
         return None
-    finally:
-        progress.hide()
+    fill, info, warning, _grids = built
+    if fill is None:
+        return merged, info, warning
+    return _envelope_merge(tbm, merged, fill, info, timings)
 
-    info = (f'{detail}, {caster.count} rays, {cell * 10:.2g} mm grid, '
-            f'{wall * 10:.3g} mm walls')
-    if any(f is None for f in fills):
-        return merged, info, 'Envelope found nothing to fill (is the wall thickness too large?).'
 
-    _log('Envelope: intersecting the X, Y and Z fills')
-    with timings.phase('Envelope boxes'):
-        fill = fills[0]
-        for other in fills[1:]:
-            if not _boolean(tbm, fill, other, adsk.fusion.BooleanTypes.IntersectionBooleanType):
-                return merged, info, 'Envelope fill failed (could not intersect the axis fills).'
-    if fill.volume <= 0:
-        return merged, info, 'Envelope found nothing to fill (is the wall thickness too large?).'
-
+def _envelope_merge(tbm, merged, fill, info, timings):
+    """Unite the envelope fill into the body: (body, info, warning)."""
     _log(f'Envelope: merging the fill ({fill.faces.count} faces) into the body')
     with timings.phase('Envelope merge'):
         backup = tbm.copy(merged)
@@ -898,6 +1115,76 @@ def _envelope_fill(tbm, root, merged, accept, detail, wall, timings):
         return backup, info, 'Envelope fill failed (could not merge the fill into the body).'
     _log(f'Envelope: {info}, added {merged.volume - backup.volume:.6g} cm^3')
     return merged, info, None
+
+
+def _wholly_inside(box, grids):
+    """True if a root-space box lies entirely inside the envelope fill.
+
+    The fill is the intersection of the three axis fills, so the box must be
+    inside each: every grid cell its footprint touches must exist and span the
+    box's whole depth along that axis. Cells on the footprint's edge count too,
+    which keeps the test on the safe side.
+    """
+    lo = _box_list(box.minPoint)
+    hi = _box_list(box.maxPoint)
+    for g in grids:
+        a, u, v = g['axis'], g['u'], g['v']
+        i0 = math.floor((lo[u] - g['mn'][u]) / g['du'])
+        i1 = math.floor((hi[u] - g['mn'][u]) / g['du'])
+        j0 = math.floor((lo[v] - g['mn'][v]) / g['dv'])
+        j1 = math.floor((hi[v] - g['mn'][v]) / g['dv'])
+        if i0 < 0 or j0 < 0 or i1 >= g['nu'] or j1 >= g['nv']:
+            return False
+        cells = g['cells']
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                c = cells[i][j]
+                if c is None or c[0] > lo[a] or c[1] < hi[a]:
+                    return False
+    return True
+
+
+def _envelope_build(tbm, root, mn, mx, accept, detail, wall, timings, skin=None):
+    """The envelope fill for the box mn..mx, before it is merged into anything.
+
+    skin: a set to collect the labels of bodies seen from outside (see _RayCaster).
+
+    Returns (fill body or None, info, warning, grids), or None if cancelled.
+    grids is None unless the fill came out complete (no box dropped by a failed
+    union), since only then may bodies inside it be left out of the union.
+    """
+    cell = max(max(b - a for a, b in zip(mn, mx)) / DETAIL_CELLS[detail], ENVELOPE_MIN_CELL)
+
+    def nodes(u, v):
+        return (max(1, int(round((mx[u] - mn[u]) / cell))) + 1) * \
+               (max(1, int(round((mx[v] - mn[v]) / cell))) + 1)
+    total = nodes(1, 2) + nodes(0, 2) + nodes(0, 1)
+
+    progress = _RayProgress(total)
+    caster = _RayCaster(root, accept, wall, progress, skin)
+    try:
+        fills = [_axis_fill(tbm, caster, mn, mx, axis, cell, timings) for axis in range(3)]
+    except _Cancelled:
+        return None
+    finally:
+        progress.hide()
+
+    info = (f'{detail}, {caster.count} rays, {cell * 10:.2g} mm grid, '
+            f'{wall * 10:.3g} mm walls')
+    nothing = 'Envelope found nothing to fill (is the wall thickness too large?).'
+    if any(f[0] is None for f in fills):
+        return None, info, nothing, None
+    complete = not any(f[1] for f in fills)
+
+    _log('Envelope: intersecting the X, Y and Z fills')
+    with timings.phase('Envelope boxes'):
+        fill = fills[0][0]
+        for other, _dropped, _grid in fills[1:]:
+            if not _boolean(tbm, fill, other, adsk.fusion.BooleanTypes.IntersectionBooleanType):
+                return None, info, 'Envelope fill failed (could not intersect the axis fills).', None
+    if fill.volume <= 0:
+        return None, info, nothing, None
+    return fill, info, None, ([f[2] for f in fills] if complete else None)
 
 
 # ----------------------------------------------------------------------------
@@ -1031,18 +1318,75 @@ def _design_appearance(design, appearance, cache):
     return cache[key]
 
 
-def _match_colors(design, occ, progress):
+class _ColorSources:
+    """Which source body is behind a point, without searching the whole design.
+
+    Only the bodies that were united can be behind a petrified face (the rest is
+    inside the fill). For each, its root-space box and, if all its faces show the
+    same appearance, that appearance. A point is matched by box first (plain
+    arithmetic), then pointContainment on the few bodies left. A body whose faces
+    differ falls back to Fusion's full findBRepUsingPoint search.
+    """
+
+    def __init__(self, bodies):
+        self.entries = []
+        for body in bodies:
+            box = body.boundingBox
+            lo = [c - COLOR_TOLERANCE for c in _box_list(box.minPoint)]
+            hi = [c + COLOR_TOLERANCE for c in _box_list(box.maxPoint)]
+            self.entries.append((lo, hi, body, self._uniform(body)))
+
+    @staticmethod
+    def _uniform(body):
+        """The appearance all of body's faces show, or None if they differ (or it can't tell)."""
+        try:
+            shown = None
+            for face in body.faces:
+                a = _source_appearance(face)
+                if a is None:
+                    return None
+                if shown is None:
+                    shown = a
+                elif a.name != shown.name:
+                    return None
+            return shown
+        except Exception:
+            return None
+
+    def find(self, point):
+        """('appearance', a) | ('search', None) | ('none', None) for a root-space point."""
+        p = _box_list(point)
+        on = adsk.fusion.PointContainment.PointOnPointContainment
+        for lo, hi, body, uniform in self.entries:
+            if not all(l <= c <= h for l, c, h in zip(lo, p, hi)):
+                continue
+            try:
+                if body.pointContainment(point) != on:
+                    continue
+            except Exception:
+                continue
+            return ('appearance', uniform) if uniform else ('search', None)
+        return ('none', None)
+
+
+def _match_colors(design, occ, progress, sources=None):
     """For each petrified body, the appearance of the source face behind each face.
 
     The source face is the visible non-Petrify face found at a point on the
-    petrified face. Returns a list with one (main, [(face index, appearance)],
-    face count) per body, main being the appearance covering the most area,
-    or None if cancelled.
+    petrified face. sources: the bodies that were united, to look in first (see
+    _ColorSources); None searches the whole design for every face. Returns a list
+    with one (main, [(face index, appearance)], face count) per body, main being the
+    appearance covering the most area, or None if cancelled.
     """
     root = design.rootComponent
     face_type = adsk.fusion.BRepEntityTypes.BRepFaceEntityType
     cache = {}
     plan = []
+    lookup = _ColorSources(sources) if sources is not None else None
+    if lookup:
+        _log(f'Colors: {len(lookup.entries)} source bodies, '
+             f'{sum(1 for e in lookup.entries if e[3] is None)} with mixed face colors')
+    stats = {'appearance': 0, 'search': 0, 'none': 0}
     for body in occ.bRepBodies:
         faces = list(body.faces)
         progress.show(CMD_NAME, 'Matching colors: face %v of %m', 0, len(faces))
@@ -1054,24 +1398,35 @@ def _match_colors(design, occ, progress):
                 adsk.doEvents()
                 if progress.wasCancelled:
                     return None
-            try:
-                found = root.findBRepUsingPoint(face.pointOnFace, face_type,
-                                                COLOR_TOLERANCE, True)
-            except Exception:
+            shown = None
+            kind = 'search'
+            if lookup:
+                kind, shown = lookup.find(face.pointOnFace)
+                stats[kind] += 1
+            if kind == 'none':
                 continue
-            for candidate in found:
-                ctx = candidate.assemblyContext
-                if ctx and _is_output_occurrence(ctx):
+            if kind == 'search':
+                try:
+                    found = root.findBRepUsingPoint(face.pointOnFace, face_type,
+                                                    COLOR_TOLERANCE, True)
+                except Exception:
                     continue
-                shown = _source_appearance(candidate)
-                appearance = _design_appearance(design, shown, cache) if shown else None
-                if appearance:
-                    chosen.append((i, appearance))
-                    a, _ = area.get(appearance.name, (0.0, appearance))
-                    area[appearance.name] = (a + face.area, appearance)
-                break
+                for candidate in found:
+                    ctx = candidate.assemblyContext
+                    if ctx and _is_output_occurrence(ctx):
+                        continue
+                    shown = _source_appearance(candidate)
+                    break
+            appearance = _design_appearance(design, shown, cache) if shown else None
+            if appearance:
+                chosen.append((i, appearance))
+                a, _ = area.get(appearance.name, (0.0, appearance))
+                area[appearance.name] = (a + face.area, appearance)
         main = max(area.values(), key=lambda v: v[0])[1] if area else None
         plan.append((main, chosen, len(faces)))
+    if lookup:
+        _log(f'Colors: {stats["appearance"]} faces by body color, {stats["search"]} searched, '
+             f'{stats["none"]} with no source (fill)')
     return plan
 
 
@@ -1359,7 +1714,7 @@ def _density_g_cm3(mass, bodies):
 # ----------------------------------------------------------------------------
 
 def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colors=True,
-                 flatten=False):
+                 flatten=False, skin_only=False):
     """Assembly mode. Returns a summary message, or None if cancelled.
 
     add_com: create the "Center of mass" point.
@@ -1369,18 +1724,21 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
     detail: envelope detail level, a key of DETAIL_CELLS.
     wall: envelope wall thickness in cm.
     manual_mass: target mass in kg, or None to inherit the model's mass.
+    skin_only: (envelope only) unite just the bodies the rays hit from outside; the fill
+        stands in for the rest. Much faster; small outside parts between rays may be lost.
     """
     ui = _app().userInterface
     timings = _Timings()
     _log(f'Assembly mode | fill: {"envelope" if envelope else "sealed only"} | '
-         f'detail: {detail} | wall: {wall * 10:.3g} mm | center of mass: {add_com} | '
+         f'detail: {detail} | wall: {wall * 10:.3g} mm | skin only: {skin_only} | '
+         f'center of mass: {add_com} | '
          f'mass: {"manual %.6g kg" % manual_mass if manual_mass is not None else "inherit"}')
     with timings.phase('Mass'):
         bodies, hidden, non_solid = _collect_bodies(design)
         if not bodies:
             raise PetrifyError('No visible solid bodies found in this design.')
         _log(f'{len(bodies)} visible solid bodies ({hidden} hidden, {non_solid} non-solid ignored)')
-        model_mass, com_point = _mass_properties(bodies)
+        model_mass, com_point, odd = _mass_properties(bodies)
         _log(f'Model mass {model_mass:.6g} kg')
 
     if not add_com:
@@ -1392,6 +1750,22 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         if target_mass <= 0:
             raise PetrifyError('The visible bodies have zero total mass.')
 
+    for name, dens, count, kg in odd:
+        _log(f'Impossible density: "{name}" {dens:.6g} g/cm^3 on {count} bodies ({kg:.6g} kg)')
+    if odd and manual_mass is None:
+        # Information only, never a stop: a model with placeholder densities is usually one
+        # whose mass nobody cares about.
+        shown = '\n'.join(f'  • "{name}": {dens:,.0f} g/cm³ ({count} bodies)'
+                          for name, dens, count, _kg in odd[:5])
+        more = f'\n  …and {len(odd) - 5} more materials' if len(odd) > 5 else ''
+        ui.messageBox(
+            f'The model\'s mass looks unrealistic: {model_mass:,.6g} kg.\n\n'
+            f'Some bodies use materials denser than any real material:\n{shown}{more}\n\n'
+            f'The petrified body will get this mass. If you need a real one, use '
+            f'{SETMASS_CMD_NAME} on the petrified body afterwards.',
+            CMD_NAME, adsk.core.MessageBoxButtonTypes.OKButtonType,
+            adsk.core.MessageBoxIconTypes.InformationIconType)
+
     design_key = _base_name(design)
     recovered = _recover_from_freeze()
     skip = set(_load_problems().get(design_key, []))
@@ -1399,12 +1773,47 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         _log(f'{len(skip)} problem bodies will be skipped for "{design_key}"')
 
     tbm = adsk.fusion.TemporaryBRepManager.get()
+
+    # Envelope first: its rays hit the assembly itself, so it needs no united body. A body
+    # that lies wholly inside the fill would vanish into it anyway, so it isn't united at all.
+    fill = None
+    inside = []
+    envelope_info = envelope_warning = None
+    to_unite = bodies
+    caster_rays = 0
+    if envelope:
+        mn, mx = _extent(bodies)
+        caster_rays = _ray_counts(mn, mx)[detail]
+        seen = set() if skin_only else None
+        built = _envelope_build(tbm, design.rootComponent, mn, mx, _accept_non_output(design),
+                                detail, wall, timings, seen)
+        if built is None:
+            return None
+        fill, envelope_info, envelope_warning, grids = built
+        if fill is not None and grids:
+            to_unite = []
+            for i, b in enumerate(bodies):
+                _keep_alive(i)
+                if skin_only:
+                    keep = _body_label(b) in seen
+                else:
+                    keep = not _wholly_inside(b.boundingBox, grids)
+                (to_unite if keep else inside).append(b)
+            if skin_only:
+                _log(f'Skin only: {len(to_unite)} of {len(bodies)} bodies were hit from outside '
+                     f'and are united; {len(inside)} are left to the fill')
+            else:
+                _log(f'Envelope: {len(inside)} of {len(bodies)} bodies lie wholly inside the fill '
+                     f'and are not united; {len(to_unite)} to unite')
+        elif fill is not None:
+            _log('Envelope: fill came out incomplete, so every body is united')
+
     progress = ui.createProgressDialog()
     progress.isCancelButtonShown = True
-    progress.show(CMD_NAME, 'Uniting body %v of %m', 0, len(bodies))
+    progress.show(CMD_NAME, 'Copying body %v of %m', 0, max(1, len(to_unite)))
     try:
         with timings.phase('Union'):
-            merged, failed, skipped = _union_bodies(tbm, bodies, progress, design_key, skip)
+            merged, failed, skipped = _union_bodies(tbm, to_unite, progress, design_key, skip)
     finally:
         progress.hide()
     if progress.wasCancelled:
@@ -1415,13 +1824,33 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
     with timings.phase('Sealed cavities'):
         merged, cavities, cavity_warning = _fill_cavities(tbm, merged)
 
-    envelope_info = envelope_warning = None
-    if envelope:
-        result = _envelope_fill(tbm, design.rootComponent, merged, _accept_non_output(),
-                                detail, wall, timings)
-        if result is None:
-            return None
-        merged, envelope_info, envelope_warning = result
+    if fill is not None:
+        merged, envelope_info, envelope_warning = _envelope_merge(
+            tbm, merged, fill, envelope_info, timings)
+        if envelope_warning and inside:
+            # Without the fill, the bodies left out as internal are needed after all.
+            _log(f'Envelope merge failed: uniting the {len(inside)} internal bodies after all')
+            progress = ui.createProgressDialog()
+            progress.isCancelButtonShown = True
+            progress.show(CMD_NAME, 'Copying body %v of %m', 0, len(inside))
+            try:
+                with timings.phase('Union'):
+                    extra, more_failed, more_skipped = _union_bodies(
+                        tbm, inside, progress, design_key, skip)
+            finally:
+                progress.hide()
+            if progress.wasCancelled:
+                return None
+            failed += more_failed
+            skipped += more_skipped
+            if extra is not None:
+                joined = _unite(tbm, _Piece(merged, ['skin']), _Piece(extra, ['internal bodies']))
+                if joined:
+                    merged = joined.body
+                else:
+                    failed.append(f'{len(inside)} internal bodies (could not join them to the skin)')
+            to_unite = to_unite + inside
+            inside = []
 
     base_name = _base_name(design)
     _log(f'Creating component "{base_name} petrified" ({merged.faces.count} faces)')
@@ -1446,7 +1875,8 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         progress.isCancelButtonShown = True
         try:
             with timings.phase('Colors'):
-                plan = _match_colors(design, occ, progress)
+                # Only united bodies can be behind a petrified face: look there first.
+                plan = _match_colors(design, occ, progress, to_unite)
                 if plan is not None:
                     colors = _apply_colors(design, comp, plan, progress)
         finally:
@@ -1470,7 +1900,9 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
     lines = [
         first,
         '',
-        f'Bodies united: {len(bodies) - len(failed) - len(skipped)} of {len(bodies)}',
+        f'Bodies united: {len(bodies) - len(inside) - len(failed) - len(skipped)} of {len(bodies)}'
+        + ((f' ({len(inside)} more not seen from outside, covered by the fill)' if skin_only
+            else f' ({len(inside)} more lie wholly inside the envelope fill)') if inside else ''),
         f'Sealed cavities filled: {cavities}',
     ]
     if envelope_info:
@@ -1515,6 +1947,14 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
                      f'"{FILL_ENVELOPE}" to fill it anyway.')
     if com_point and not has_com:
         notes.append('The "Center of mass" point could not be created.')
+    _record_history({
+        'date': time.strftime('%Y-%m-%d %H:%M'), 'design': design_key,
+        'mode': _mode(envelope, skin_only), 'detail': detail if envelope else None,
+        'bodies': len(bodies), 'faces': _face_count(bodies),
+        'unite_bodies': len(to_unite), 'unite_faces': _face_count(to_unite),
+        'union_s': round(timings.seconds('Union'), 1),
+        'rays': caster_rays, 'ray_s': round(timings.seconds('Envelope rays'), 1),
+        'total_s': round(timings.total(), 1)})
     return _finish_summary(lines, notes, timings)
 
 
@@ -1609,6 +2049,145 @@ def _active_design():
     return adsk.fusion.Design.cast(_app().activeProduct)
 
 
+# ----------------------------------------------------------------------------
+# Time estimate for the dialog
+#
+# Rays: the count per detail level is exact; the time per ray is measured on
+# the spot with a few sample rays. Union: seconds per face united and the share
+# of faces that get united come from earlier runs on this computer (the timing
+# history), falling back to the seeds below.
+# ----------------------------------------------------------------------------
+
+HISTORY_FILE = os.path.join(LOG_DIR, 'timing history.json')
+HISTORY_KEEP = 30
+# Seeds, until this computer has run each mode (PDS REBUILD, 5,782 bodies, 2026-12-15).
+SEED_UNION_S_PER_FACE = 0.004
+SEED_UNITE_SHARE = {'sealed': 1.0, 'envelope': 0.6, 'skin': 0.1}
+SAMPLE_RAYS = 3
+
+_dialog_stats = {}
+
+
+def _load_history():
+    try:
+        with open(HISTORY_FILE, encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _record_history(entry):
+    data = (_load_history() + [entry])[-HISTORY_KEEP:]
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=1)
+    except OSError:
+        pass
+
+
+def _median(values, default):
+    values = sorted(v for v in values if v is not None and v > 0)
+    return values[len(values) // 2] if values else default
+
+
+def _union_rates(mode):
+    """(seconds per united face, share of faces united) for a mode, from history or seeds."""
+    runs = [r for r in _load_history() if r.get('unite_faces')]
+    per_face = _median([r['union_s'] / r['unite_faces'] for r in runs], SEED_UNION_S_PER_FACE)
+    same = [r for r in runs if r.get('mode') == mode and r.get('faces')]
+    share = _median([r['unite_faces'] / r['faces'] for r in same], SEED_UNITE_SHARE[mode])
+    return per_face, share
+
+
+def _ray_counts(mn, mx):
+    """Rays per detail level for the box mn..mx (same grid as _envelope_build)."""
+    counts = {}
+    for level, cells in DETAIL_CELLS.items():
+        cell = max(max(b - a for a, b in zip(mn, mx)) / cells, ENVELOPE_MIN_CELL)
+
+        def nodes(u, v):
+            return (max(1, int(round((mx[u] - mn[u]) / cell))) + 1) * \
+                   (max(1, int(round((mx[v] - mn[v]) / cell))) + 1)
+        counts[level] = nodes(1, 2) + nodes(0, 2) + nodes(0, 1)
+    return counts
+
+
+def _sample_ray_seconds(root, mn, mx):
+    """Seconds per envelope ray on this model: a few rays through the middle, timed."""
+    centre = [(a + b) / 2 for a, b in zip(mn, mx)]
+    start = time.perf_counter()
+    for axis in range(SAMPLE_RAYS):
+        p = list(centre)
+        p[axis % 3] = mn[axis % 3] - ENVELOPE_PAD
+        hits = adsk.core.ObjectCollection.create()
+        root.findBRepUsingRay(_make_point(p), _unit(axis % 3),
+                              adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1.0, True, hits)
+        [_coord(hits.item(i), axis % 3) for i in range(hits.count)]
+    return (time.perf_counter() - start) / SAMPLE_RAYS
+
+
+def _gather_dialog_stats(design, bodies):
+    """Model facts for the time estimate and mass (assembly mode); {} if anything goes wrong.
+
+    One pass over the bodies for faces, box and a fast mass, so the dialog opens
+    quickly on big assemblies.
+    """
+    try:
+        if not bodies:
+            return {}
+        faces = 0
+        mass = 0.0
+        mn = [math.inf] * 3
+        mx = [-math.inf] * 3
+        low = adsk.fusion.CalculationAccuracy.LowCalculationAccuracy
+        for i, b in enumerate(bodies):
+            _keep_alive(i)
+            faces += b.faces.count
+            mass += b.getPhysicalProperties(low).mass
+            box = b.boundingBox
+            lo = _box_list(box.minPoint)
+            hi = _box_list(box.maxPoint)
+            for k in range(3):
+                mn[k] = min(mn[k], lo[k])
+                mx[k] = max(mx[k], hi[k])
+        return {'faces': faces, 'bodies': len(bodies), 'mass': mass,
+                'rays': _ray_counts(mn, mx),
+                'ray_s': _sample_ray_seconds(design.rootComponent, mn, mx)}
+    except Exception:
+        _log('Time estimate unavailable:\n' + traceback.format_exc())
+        return {}
+
+
+def _format_estimate(seconds):
+    """Round a time estimate to what it's worth: '40 s', '12 min', '2 h 15 min'."""
+    if seconds < 60:
+        return f'{max(10, round(seconds, -1)):.0f} s'
+    minutes = round(seconds / 60)
+    if minutes < 90:
+        return f'{minutes} min'
+    return f'{minutes // 60} h {round(minutes % 60, -1):.0f} min'
+
+
+def _mode(envelope, skin_only):
+    return 'skin' if envelope and skin_only else ('envelope' if envelope else 'sealed')
+
+
+def _estimate_text(envelope, detail, skin_only):
+    stats = _dialog_stats
+    if not stats:
+        return ''
+    per_face, share = _union_rates(_mode(envelope, skin_only))
+    union_s = stats['faces'] * share * per_face
+    ray_s = stats['rays'][detail] * stats['ray_s'] if envelope else 0.0
+    parts = f'union ~{_format_estimate(union_s)}'
+    if envelope:
+        parts = f'{stats["rays"][detail]:,} rays ~{_format_estimate(ray_s)}, ' + parts
+    return (f'<b>Estimated time: about {_format_estimate(ray_s + union_s)}</b> ({parts}). '
+            'A rough guide that improves with every run.')
+
+
 def _quick_mass(design, single):
     """Fast (+/-1%) mass for the dialog, or None."""
     try:
@@ -1631,7 +2210,8 @@ def _envelope_selected(inputs):
 
 
 def _read_options(inputs):
-    """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None, keep_colors)."""
+    """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None, keep_colors,
+    flatten, skin_only)."""
     add_com = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COM)).value
     keep_colors = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COLORS)).value
     flatten = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_FLATTEN)).value
@@ -1642,7 +2222,8 @@ def _read_options(inputs):
     manual_mass = None
     if _manual_selected(inputs):
         manual_mass = adsk.core.ValueCommandInput.cast(inputs.itemById(INPUT_MASS)).value
-    return add_com, envelope, detail, wall, manual_mass, keep_colors, flatten
+    skin_only = envelope and adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_SKIN)).value
+    return add_com, envelope, detail, wall, manual_mass, keep_colors, flatten, skin_only
 
 
 class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
@@ -1653,7 +2234,7 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
         ui = _app().userInterface
         log_line = ''
         try:
-            add_com, envelope, detail, wall, manual_mass, keep_colors, flatten = \
+            add_com, envelope, detail, wall, manual_mass, keep_colors, flatten, skin_only = \
                 _read_options(args.command.commandInputs)
             _last_options['envelope'] = envelope
             _last_options['detail'] = detail
@@ -1673,9 +2254,10 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
                 else:
                     _last_options['add_com'] = add_com
                     _last_options['colors'] = keep_colors
+                    _last_options['skin'] = skin_only
                     _save_setting('flatten', flatten)
                     summary = _run_petrify(design, add_com, envelope, detail, wall,
-                                           manual_mass, keep_colors, flatten)
+                                           manual_mass, keep_colors, flatten, skin_only)
                 if summary is None:
                     _log('Cancelled by user; changes rolled back.')
 
@@ -1706,6 +2288,19 @@ class PetrifyInputChangedHandler(adsk.core.InputChangedEventHandler):
                 envelope = _envelope_selected(inputs)
                 inputs.itemById(INPUT_DETAIL).isEnabled = envelope
                 inputs.itemById(INPUT_WALL).isEnabled = envelope
+                skin = inputs.itemById(INPUT_SKIN)
+                if skin:
+                    # "Copy center of mass" is enabled exactly when this isn't single-body mode.
+                    skin.isEnabled = envelope and inputs.itemById(INPUT_COM).isEnabled
+            if args.input.id in (INPUT_FILL, INPUT_DETAIL, INPUT_SKIN):
+                box = adsk.core.TextBoxCommandInput.cast(inputs.itemById(INPUT_ESTIMATE))
+                if box and _dialog_stats:
+                    detail = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_DETAIL))
+                    skin = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_SKIN))
+                    box.formattedText = _estimate_text(
+                        _envelope_selected(inputs),
+                        detail.selectedItem.name if detail.selectedItem else DETAIL_COARSE,
+                        bool(skin and skin.value))
         except Exception:
             _log(traceback.format_exc())
 
@@ -1738,7 +2333,8 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
             cmd = args.command
             inputs = cmd.commandInputs
             design = _active_design()
-            single = _find_single_body(design) if design else None
+            collected = _collect_bodies(design) if design else None
+            single = _find_single_body(design, collected) if design else None
             cmd.okButtonText = 'Fill cavities' if single else CMD_NAME
 
             fill = inputs.addDropDownCommandInput(
@@ -1776,6 +2372,25 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
                 'the walls at any setting; finer detail only follows smaller features '
                 '(e.g. gaps between protruding parts) more closely.')
 
+            skin = inputs.addBoolValueInput(INPUT_SKIN, 'Skin only (faster)', True, '',
+                                            _last_options['skin'] and not single)
+            skin.isEnabled = _last_options['envelope'] and not single
+            skin.tooltip = 'Unite only the parts seen from outside; the fill stands in for the rest.'
+            skin.tooltipDescription = (
+                'Envelope only. The rays already show which parts make up the outside. With this '
+                'on, only those parts are united and the envelope fill replaces everything else, '
+                'which on big assemblies cuts the union from hours to minutes.<br><br>'
+                'A small part on the outside that no ray happens to hit (a screw head, a small '
+                'connector) is left out. A finer Detail hits more of them.')
+
+            _dialog_stats.clear()
+            if design and not single:
+                _dialog_stats.update(_gather_dialog_stats(design, collected[0]))
+            estimate = _estimate_text(_last_options['envelope'], _last_options['detail'],
+                                      _last_options['skin'])
+            box = inputs.addTextBoxCommandInput(INPUT_ESTIMATE, '', estimate, 2, True)
+            box.isVisible = bool(estimate)
+
             com = inputs.addBoolValueInput(INPUT_COM, 'Copy center of mass', True, '',
                                            _last_options['add_com'] and not single)
             com.isEnabled = not single
@@ -1804,7 +2419,10 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
             source.listItems.add(MASS_FROM_MODEL, not manual)
             source.listItems.add(MASS_MANUAL, manual)
 
-            model_mass = _quick_mass(design, single) if design else None
+            if single:
+                model_mass = _quick_mass(design, single)
+            else:
+                model_mass = _dialog_stats.get('mass')
             initial = _last_options['mass'] or model_mass or 1.0
             mass_input = inputs.addValueInput(INPUT_MASS, 'Mass', 'kg',
                                               adsk.core.ValueInput.createByReal(initial))

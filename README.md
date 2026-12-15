@@ -1,6 +1,6 @@
 ﻿# Athanor
 
-**Version:** 1.0.2
+**Version:** 1.0.3
 **Last Updated:** December 8, 2026
 
 Athanor is a set of four assembly tools for Autodesk Fusion. It is named after the
