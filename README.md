@@ -17,11 +17,21 @@ alchemist's furnace, where one substance was turned into another.
 
 ## Install
 
-1. Close Fusion.
-2. Copy `Athanor.bundle` into the Fusion add-ins folder:
+1. Download `Athanor-X.Y.Z.zip` from the [latest release](https://github.com/Danecca-Ltd/Athanor/releases/latest).
+2. Unzip it. It holds the `Athanor.bundle` folder and `Athanor Help.html` (the user guide).
+3. Close Fusion.
+4. Copy the `Athanor.bundle` folder into the Fusion add-ins folder:
    - Windows: `%APPDATA%\Autodesk\ApplicationPlugins\`
+     (paste that into File Explorer's address bar; create `ApplicationPlugins` if it isn't there)
    - macOS: `~/Library/Application Support/Autodesk/ApplicationPlugins/`
-3. Start Fusion. The tools appear in the Solid workspace's Modify, Assemble, Construct and Insert panels.
+     (in Finder: Go > Go to Folder…)
+5. Start Fusion. The tools appear in the Design workspace's Solid tab: Petrify and Say Mass in Modify,
+   Supplant and Proliferate in Assemble, Groma in Construct, Raise As Fastener in Insert.
+6. If a button is missing, open **Utilities > Add-Ins > Scripts and Add-Ins**, find Athanor, click
+   **Run** and tick **Run on Startup**.
+
+Later versions install themselves (see Updates below). To uninstall, close Fusion and delete
+`Athanor.bundle` from the add-ins folder.
 
 ## Updates
 
@@ -52,6 +62,3 @@ Athanor.bundle/
     groma/              Groma
     raise_fastener/     Raise As Fastener (donor/donor.f3d is the blank fastener file it starts from)
 ```
-
-The tool code is taken from Danecca's internal ConFusion suite (v4.11.0). The command IDs are
-unchanged, so Athanor and ConFusion must not be installed together.
