@@ -1,5 +1,17 @@
 # Changelog
 
+## [v1.1.0] - 2026-12-22 - Groma: Creo-style construction planes, axes and points
+
+- New tool **Groma** in Solid > Construct (from ConFusion 4.10.0). Pick up to three references and
+  say how the plane, axis or point relates to each, the way Creo does: Through, Offset, Parallel,
+  Normal, Angle, Tangent, Midplane, Center, On. Any combination that fully defines the datum works,
+  with a live preview and a note saying what is missing or which reference disagrees.
+- Everything stays parametric: where Fusion has no single feature for the combination, Groma builds
+  hidden helpers and groups them with the result in the timeline. One undo step.
+- Positions along an edge are real lengths in the model's units, from either end. Circle centres
+  work as points (an axis through two hole centres). The palette stays live while picking.
+- Supplant and Proliferate icons slightly brighter, to sit with Petrify and Say Mass.
+
 ## [v1.0.3] - 2026-12-15 - Petrify 2.3.0: much faster on big assemblies
 
 - Petrify: new **Skin only (faster)** Envelope option (off by default). Only the parts the

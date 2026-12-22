@@ -1,11 +1,12 @@
 """Athanor - a Fusion add-in toolkit.
 
-Four tools, loaded from sub-folders of this add-in:
+Five tools, loaded from sub-folders of this add-in:
 
 - Petrify      (Solid > Modify): turn an assembly into one solid body with the same mass.
 - Say Mass     (Solid > Modify): give bodies a target mass by tuning material density.
 - Supplant     (Solid > Assemble): replace a component and carry its joints over.
 - Proliferate  (Solid > Assemble): duplicate a component at matching joints or constraints.
+- Groma        (Solid > Construct): construction planes, axes and points the Creo way.
 """
 
 import adsk.core
@@ -16,7 +17,7 @@ import os
 import sys
 import traceback
 
-ATHANOR_VERSION = '1.0.3'
+ATHANOR_VERSION = '1.1.0'
 
 _CONTENTS = os.path.dirname(os.path.abspath(__file__))
 
@@ -24,6 +25,7 @@ _CONTENTS = os.path.dirname(os.path.abspath(__file__))
 _PETRIFY_KEY = 'athanor_petrify_core'
 _SUPPLANT_KEY = 'athanor_supplant_core'
 _PROLIFERATE_KEY = 'athanor_proliferate_cmd'
+_GROMA_KEY = 'athanor_groma_core'
 
 handlers = []
 
@@ -92,6 +94,12 @@ def run(context):
         except Exception:
             _log('Proliferate failed to load:\n' + traceback.format_exc())
 
+        # Groma (Solid > Construct panel; it finds the panel itself)
+        try:
+            _load_sub(_GROMA_KEY, os.path.join('groma', 'groma_core.py')).register(ui, handlers)
+        except Exception:
+            _log('Groma failed to load:\n' + traceback.format_exc())
+
         _log(f'v{ATHANOR_VERSION} loaded')
     except Exception:
         if ui:
@@ -106,6 +114,13 @@ def stop(context):
         if petrify:
             try:
                 petrify.unregister(ui)
+            except Exception:
+                pass
+
+        groma = sys.modules.get(_GROMA_KEY)
+        if groma:
+            try:
+                groma.unregister(ui)
             except Exception:
                 pass
 
