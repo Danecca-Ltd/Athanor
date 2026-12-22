@@ -214,6 +214,8 @@ tr.sg-header.cg-collapsed { display: none !important; }
 }
 #execute-btn:hover { background: #0062a3; border-color: #0062a3; }
 #execute-btn:disabled { background: #3c3c3c; border-color: #3c3c3c; color: #555; cursor: default; }
+#all-inst { font-size: 11px; color: #c8c8c8; display: none; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+#all-inst input { margin: 0; cursor: pointer; }
 
 /* ── Loading / empty ── */
 #loading-row td, #empty-row td {
@@ -284,6 +286,7 @@ tr.sg-header.cg-collapsed { display: none !important; }
 
 <div id="footer">
   <span id="status-msg">Select original and replacement, then click OK in the Supplant dialog.</span>
+  <label id="all-inst" title="Swap every other instance of this component the same way, using these picks"><input type="checkbox" id="all-inst-cb"><span id="all-inst-txt"></span></label>
   <button id="execute-btn" disabled>Execute Supplant</button>
 </div>
 
@@ -642,7 +645,8 @@ try {
   document.getElementById('execute-btn').addEventListener('click', function() {
     this.disabled = true;
     setStatus('Executing\u2026');
-    sendAction('execute', '{}');
+    var cb = document.getElementById('all-inst-cb');
+    sendAction('execute', JSON.stringify({ all: !!(cb && cb.checked && state.others > 0) }));
   });
 } catch(e2) {
   var lm3 = document.getElementById('loading-msg');
@@ -665,6 +669,14 @@ window.fusionJavaScriptHandler = {
       state.flips  = {};
       state.flipsX = {};
       state.joints = data.joints || [];
+      state.others = data.others || 0;
+      var ai = document.getElementById('all-inst');
+      if (ai) {
+        ai.style.display = state.others > 0 ? 'inline-flex' : 'none';
+        document.getElementById('all-inst-txt').textContent =
+          'Also swap the other ' + state.others + ' instance' + (state.others === 1 ? '' : 's') +
+          (data.nested ? ' (' + data.nested + ' in sub-assemblies left out)' : '');
+      }
       /* Restore done and flip overrides from pre-mapped items. */
       allPickableItems().forEach(function(j) {
         if (j.mapped && j.mapped_geom) state.done[j.token] = j.mapped_geom;
@@ -774,6 +786,9 @@ window.fusionJavaScriptHandler = {
       state.flipsX = {};
       state.joints = [];
       state.orig = state.repl = '';
+      state.others = 0;
+      var ai2 = document.getElementById('all-inst');
+      if (ai2) ai2.style.display = 'none';
       renderSummary();
     }
   }

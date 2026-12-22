@@ -3,8 +3,8 @@
 	ProductType="Application"
 	AutodeskProduct="Fusion360"
 	Name="Athanor"
-	Description="Petrify, Say Mass, Supplant, Proliferate and Groma: assembly and construction tools for Fusion"
-	AppVersion="1.1.0"
+	Description="Petrify, Say Mass, Supplant, Proliferate, Groma and Raise As Fastener: assembly and construction tools for Fusion"
+	AppVersion="1.2.0"
 	Author="Danecca Ltd"
 	AppNameSpace="com.danecca.athanor"
 	OnlineDocumentation=""
@@ -20,7 +20,7 @@
 
 	<Components>
 		<RuntimeRequirements SupportPath="./Contents" OS="win64|mac" Platform="Fusion360" SeriesMin="" />
-		<ComponentEntry AppName="Athanor" Version="1.1.0" ModuleName="./Contents/Athanor.manifest" AppDescription="Petrify, Say Mass, Supplant, Proliferate and Groma: assembly and construction tools for Fusion" />
+		<ComponentEntry AppName="Athanor" Version="1.2.0" ModuleName="./Contents/Athanor.manifest" AppDescription="Petrify, Say Mass, Supplant, Proliferate, Groma and Raise As Fastener: assembly and construction tools for Fusion" />
 	</Components>
 
 </ApplicationPackage>

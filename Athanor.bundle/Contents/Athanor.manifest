@@ -4,9 +4,9 @@
     "id": "Athanor",
     "author": "Danecca Ltd",
     "description": {
-        "": "Petrify, Say Mass, Supplant, Proliferate and Groma: assembly and construction tools for Fusion"
+        "": "Petrify, Say Mass, Supplant, Proliferate, Groma and Raise As Fastener: assembly and construction tools for Fusion"
     },
-    "version": "1.1.0",
+    "version": "1.2.0",
     "runOnStartup": true,
     "supportedOS": "windows|mac",
     "editEnabled": true

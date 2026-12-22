@@ -1,5 +1,21 @@
 # Changelog
 
+## [v1.2.0] - 2026-12-22 - Raise As Fastener; Supplant swaps every instance; automatic updates
+
+- New tool **Raise As Fastener** in Solid > Insert (from ConFusion 4.11.0): turns one of your own
+  parts into a real Fusion fastener, listed under Fasteners in the browser. Bodies, materials and
+  colours are copied into a new fastener file in a hub folder you choose (remembered). In an
+  assembly every instance is swapped for it with its joints and constraints, flips corrected
+  automatically, and the old part file renamed `_OLD`. A part on its own opens the fastener and
+  retires the original as `_OLD`, or to the trash if nothing else uses it. A same-name fastener
+  already in the folder can be reused instead.
+- **Supplant:** *Also swap the other N instances* repeats your picks on every other instance and
+  checks each lands where it should. Joints between other parts that only sit inside the replaced
+  part (a nut on a screw) are no longer taken as its joints. Names of rebuilt joints, constraints
+  and constraint sets are kept.
+- **Automatic updates:** on each Fusion start Athanor checks github.com/Danecca-Ltd/Athanor in the
+  background, installs a newer version if there is one, and asks you to restart Fusion.
+
 ## [v1.1.0] - 2026-12-22 - Groma: Creo-style construction planes, axes and points
 
 - New tool **Groma** in Solid > Construct (from ConFusion 4.10.0). Pick up to three references and

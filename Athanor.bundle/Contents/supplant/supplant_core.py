@@ -546,11 +546,20 @@ def _push_data_to_palette() -> None:
         joints = _build_joint_data()
     except Exception:
         joints = []
+    others, nested = 0, 0
+    try:
+        _des = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
+        _o, nested = _other_instances(_mapping.get("orig_occ"), _des)
+        others = len(_o)
+    except Exception:
+        pass
     data = {
         "orig":   orig_name,
         "repl":   repl_name,
         "auto":   auto,
         "joints": joints,
+        "others": others,
+        "nested": nested,
     }
     # Write sidecar JSON so JS can fetch it on page load (belt-and-suspenders
     # for cases where sendInfoToHTML doesn't reach JS after Fusion restart).
@@ -848,6 +857,7 @@ class _PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                 _push_data_to_palette()
 
             elif action == "execute":
+                _mapping["all_instances"] = bool(data.get("all"))
                 # Preview constraints go first, outside the undo step, so Undo can't bring them back.
                 try:
                     _delete_preview_constraints()
@@ -865,8 +875,22 @@ def _execute_supplant() -> None:
         design   = adsk.fusion.Design.cast(app.activeProduct)
         orig_occ = _mapping.get("orig_occ")
         repl_occ = _mapping.get("repl_occ")
+        do_all   = bool(_mapping.get("all_instances"))
+        names    = relation_names(design.rootComponent)
+        others, template, t_orig1 = [], [], None
+        if do_all:
+            others = [o.entityToken for o in _other_instances(orig_occ, design)[0]]
+            template = _template(orig_occ)
+            t_orig1 = orig_occ.transform2.copy()
         report   = _do_supplant(orig_occ, repl_occ, design)
         _mapping["executed"] = True     # closing the window must not roll this back
+        if do_all and others:
+            n, notes = _swap_others(design, others, template, t_orig1, repl_occ)
+            _mapping["executed"] = True
+            report += f"\n\nOther instances: {n} of {len(others)} swapped."
+            if notes:
+                report += "\n" + "\n".join("  " + x for x in notes)
+        restore_names(design.rootComponent, names)
         app.userInterface.messageBox(report, "Supplant")
         _send_to_palette("execute_result", {"report": report})
     except Exception as exc:
@@ -2070,10 +2094,19 @@ def _joint_referencing_side(joint, orig_occ) -> Optional[str]:
             return "two"
     except AttributeError:
         pass
+    # Fallback by position, only for a side with no occurrence (root-level geometry). A side that names another
+    # occurrence belongs to that occurrence, even when it sits inside orig's box (a nut on a screw).
+    try:
+        free1 = joint.occurrenceOne is None
+        free2 = joint.occurrenceTwo is None
+    except Exception:
+        free1 = free2 = True
+    if not (free1 or free2):
+        return None
     try:
         bbox = orig_occ.boundingBox
-        pt1  = _geom_origin(joint.geometryOrOriginOne)
-        pt2  = _geom_origin(joint.geometryOrOriginTwo)
+        pt1  = _geom_origin(joint.geometryOrOriginOne) if free1 else None
+        pt2  = _geom_origin(joint.geometryOrOriginTwo) if free2 else None
         in1  = pt1 is not None and _pt_in_bbox(pt1, bbox)
         in2  = pt2 is not None and _pt_in_bbox(pt2, bbox)
         if in1 and not in2:
@@ -2083,6 +2116,409 @@ def _joint_referencing_side(joint, orig_occ) -> Optional[str]:
     except Exception:
         pass
     return None
+
+
+def _orig_entity_for_item(item, orig_occ):
+    """The face/edge/plane on orig_occ that a joint or constraint row refers to (same lookup as the highlight)."""
+    item_entity, side = item[0], item[1]
+    if isinstance(item_entity, adsk.fusion.AssemblyConstraint):
+        local_ctr = item[3] if len(item) > 3 else None
+        ctr_key = item[4] if len(item) > 4 else "planar"
+        if local_ctr is None or ctr_key == "no_preview":
+            return None
+        world_ctr = adsk.core.Point3D.create(local_ctr.x, local_ctr.y, local_ctr.z)
+        world_ctr.transformBy(orig_occ.transform)
+        if ctr_key == "edge":
+            return _nearest_edge_to_point(world_ctr, orig_occ)
+        if ctr_key == "construction_plane":
+            return _nearest_construction_plane_to_point(world_ctr, orig_occ)
+        return _nearest_face_to_point(world_ctr, orig_occ)[0]
+    geom = item_entity.geometryOrOriginOne if side == "one" else item_entity.geometryOrOriginTwo
+    if isinstance(geom, adsk.fusion.JointOrigin):
+        try:
+            geom = geom.geometry
+        except Exception:
+            pass
+    origin = _geom_origin(geom)
+    try:
+        gtype = geom.geometryType
+    except Exception:
+        gtype = None
+    if gtype == adsk.fusion.JointGeometryTypes.JointBRepEdgeGeometry:
+        return _nearest_edge_to_point(origin, orig_occ)
+    if origin:
+        return _nearest_face_to_point(origin, orig_occ)[0]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Position check and automatic flips (shared with Raise As Fastener)
+# ---------------------------------------------------------------------------
+# A rebuilt joint or constraint can come out flipped because its new geometry faces the other way. When we know
+# where everything has to end up, compare positions and try the rebuilt flips until they match.
+
+POS_TOL = 1e-3          # sum of |differences| over the 4x4 transform (translation in cm)
+
+
+def _items(coll) -> list:
+    """Joints are a collection; assemblyConstraints is a plain vector in current Fusion. Both as a list."""
+    try:
+        return [coll.item(i) for i in range(coll.count)]
+    except Exception:
+        try:
+            return list(coll)
+        except Exception:
+            return []
+
+
+def snapshot(design) -> dict:
+    """entityToken -> world transform (as a 16-array) of every occurrence."""
+    snap = {}
+    for o in design.rootComponent.allOccurrences:
+        try:
+            snap[o.entityToken] = o.transform2.asArray()
+        except Exception:
+            pass
+    return snap
+
+
+def relation_tokens(root) -> set:
+    out = set()
+    for x in _items(root.joints) + _items(root.assemblyConstraints):
+        try:
+            out.add(x.entityToken)
+        except Exception:
+            pass
+    return out
+
+
+def _arr_diff(a, b) -> float:
+    return sum(abs(x - y) for x, y in zip(a, b))
+
+
+def _position_error(design, expected: dict, repl, repl_expected) -> float:
+    err = 0.0
+    try:
+        err += _arr_diff(repl.transform2.asArray(), repl_expected)
+    except Exception:
+        err += 1e6
+    for t, arr in expected.items():
+        found = design.findEntityByToken(t)
+        if found:
+            try:
+                err += _arr_diff(found[0].transform2.asArray(), arr)
+            except Exception:
+                pass
+    return err
+
+
+def _flip_candidates(root, old_tokens) -> list:
+    """(label, toggle) for every flip on the joints and constraints rebuilt since old_tokens was taken."""
+    tl = root.parentDesign.timeline
+
+    def at_end():
+        try:
+            tl.markerPosition = tl.count
+        except Exception:
+            pass
+
+    def rolled(obj, fn):
+        try:
+            obj.timelineObject.rollTo(True)   # flips can only be edited with the marker at the feature
+            fn()
+        finally:
+            at_end()
+
+    cands = []
+    for j in _items(root.joints):
+        try:
+            if j.entityToken in old_tokens:
+                continue
+        except Exception:
+            continue
+
+        def z(j=j):
+            rolled(j, lambda: setattr(j, 'isFlipped', not j.isFlipped))
+
+        def x(j=j):
+            rolled(j, lambda: setattr(j, 'isXAxisAlignmentFlipped', not j.isXAxisAlignmentFlipped))
+        cands.append((f'{j.name} (Z flip)', z))
+        cands.append((f'{j.name} (X flip)', x))
+    for c in _items(root.assemblyConstraints):
+        try:
+            if c.entityToken in old_tokens:
+                continue
+            c.definition.isFlipped
+        except Exception:
+            continue
+
+        def f(c=c):
+            rolled(c, lambda: setattr(c.definition, 'isFlipped', not c.definition.isFlipped))
+        cands.append((f'{c.name} (flip)', f))
+    return cands
+
+
+def _bbox_centre(occ):
+    bb = occ.boundingBox
+    return adsk.core.Point3D.create((bb.minPoint.x + bb.maxPoint.x) / 2, (bb.minPoint.y + bb.maxPoint.y) / 2,
+                                    (bb.minPoint.z + bb.maxPoint.z) / 2)
+
+
+def landed_same(design, expected: dict, repl, centre_before) -> bool:
+    """Identical part: everything else unmoved and repl's box centred where the old one was. Accepts a part that only
+    spun about its own free axis (e.g. a screw held by a single Align), which the transform check counts as moved."""
+    try:
+        others = _position_error(design, expected, repl, repl.transform2.asArray())
+        return others <= POS_TOL and _bbox_centre(repl).distanceTo(centre_before) <= POS_TOL
+    except Exception:
+        return False
+
+
+def fix_flips(design, expected: dict, repl, repl_expected, old_tokens) -> str:
+    """Toggle the rebuilt flips until every occurrence in `expected`, and repl, is where it should be.
+
+    expected: token -> transform array for occurrences that must not move; repl_expected: repl's target array.
+    Returns '' when everything matches, else a note.
+    """
+    def err():
+        return _position_error(design, expected, repl, repl_expected)
+
+    best = err()
+    if best <= POS_TOL:
+        return ''
+    cands = _flip_candidates(design.rootComponent, old_tokens)
+
+    def toggle(fn):
+        try:
+            fn()
+            return True
+        except Exception:
+            return False
+
+    for _ in range(2):                         # single flips, kept when they help
+        for _lbl, fn in cands:
+            if not toggle(fn):
+                continue
+            e = err()
+            if e < best - 1e-9:
+                best = e
+                if best <= POS_TOL:
+                    return ''
+            else:
+                toggle(fn)
+    if len(cands) <= 12:                       # flips that only help together
+        for a in range(len(cands)):
+            for b in range(a + 1, len(cands)):
+                if not toggle(cands[a][1]):
+                    continue
+                if not toggle(cands[b][1]):
+                    toggle(cands[a][1])
+                    continue
+                e = err()
+                if e < best - 1e-9:
+                    best = e
+                    if best <= POS_TOL:
+                        return ''
+                else:
+                    toggle(cands[b][1])
+                    toggle(cands[a][1])
+    return f"{repl.name} or the parts joined to it did not land where expected (check its joints' flips)"
+
+
+# ---------------------------------------------------------------------------
+# All instances: repeat the first instance's mapping on the others
+# ---------------------------------------------------------------------------
+
+MATCH_TOL = 1e-3        # cm: the same spot on the same component
+
+
+def _relation_colls(root) -> list:
+    colls = [root.joints, root.assemblyConstraints]
+    try:
+        colls.append(root.assemblyConstraintSets)
+    except Exception:
+        pass
+    return colls
+
+
+def relation_names(root) -> set:
+    return {x.name for c in _relation_colls(root) for x in _items(c)}
+
+
+def restore_names(root, names) -> None:
+    """Joints are rebuilt while the old ones still exist, so they come back as 'Rigid 1 (1)'. Undo that."""
+    import re
+    for coll in _relation_colls(root):
+        items = _items(coll)
+        taken = {x.name for x in items}
+        for x in items:
+            m = re.match(r'^(.*) \(\d+\)$', x.name)
+            if m and m.group(1) in names and m.group(1) not in taken:
+                try:
+                    x.name = m.group(1)
+                    taken.add(m.group(1))
+                except Exception:
+                    pass
+
+
+def _other_instances(orig_occ, design) -> tuple:
+    """(root-level occurrences of orig's component other than orig, count of nested ones that can't be done)."""
+    others, nested = [], 0
+    try:
+        comp = orig_occ.component
+        for o in design.rootComponent.allOccurrences:
+            if o.component != comp or _same_occurrence(o, orig_occ):
+                continue
+            if o.assemblyContext is None:
+                others.append(o)
+            else:
+                nested += 1
+    except Exception:
+        pass
+    return others, nested
+
+
+def _local(pt, transform):
+    inv = transform.copy()
+    inv.invert()
+    p = adsk.core.Point3D.create(pt.x, pt.y, pt.z)
+    p.transformBy(inv)
+    return p
+
+
+def _row_kind(item) -> tuple:
+    if isinstance(item[0], adsk.fusion.AssemblyConstraint):
+        return ("ac", item[1], item[5] if len(item) > 5 else "")
+    return ("joint", item[1], "")
+
+
+def _template(orig_occ) -> list:
+    """The current mapping, expressed on the original component's own frame, so it can be reused on another
+    instance: (row kind, orig-side point local to orig, done entry with its pick point local to the replacement)."""
+    out = []
+    done = _mapping.get("done", {})
+    t_orig = orig_occ.transform2
+    for item in _mapping.get("all_items", []):
+        tok = _item_token(item)
+        if tok not in done:
+            continue
+        ent = _orig_entity_for_item(item, orig_occ)
+        ent, key = _entity_key(ent) if ent is not None else (None, None)
+        pt = _entity_ref_point(ent, key) if ent is not None else None
+        if pt is None:
+            continue
+        de = list(done[tok])
+        while len(de) < 8:
+            de.append(None)
+        pick_t = de[4] if de[4] is not None else _mapping["repl_occ"].transform2
+        out.append((_row_kind(item), _local(pt, t_orig), _local(de[0], pick_t), de))
+    return out
+
+
+def _map_from_template(template, orig_occ, repl_occ) -> list:
+    """Fill _mapping['done'] for this instance from the template. Returns the labels of rows with no match."""
+    unmatched = []
+    t_orig = orig_occ.transform2
+    t_repl = repl_occ.transform2
+    used = set()
+    for item in _mapping.get("all_items", []):
+        ent = _orig_entity_for_item(item, orig_occ)
+        ent, key = _entity_key(ent) if ent is not None else (None, None)
+        pt = _entity_ref_point(ent, key) if ent is not None else None
+        hit = None
+        if pt is not None:
+            lp = _local(pt, t_orig)
+            kind = _row_kind(item)
+            best = MATCH_TOL
+            for i, (k, olp, _rlp, _de) in enumerate(template):
+                if i in used or k != kind:
+                    continue
+                d = olp.distanceTo(lp)
+                if d <= best:
+                    best, hit = d, i
+        if hit is None:
+            unmatched.append(item[2])
+            continue
+        used.add(hit)
+        _k, _olp, rlp, de = template[hit]
+        wp = adsk.core.Point3D.create(rlp.x, rlp.y, rlp.z)
+        wp.transformBy(t_repl)
+        _mapping["done"][_item_token(item)] = (wp, de[1], item[1], item[2], t_repl.copy(), None, de[6], de[7])
+    return unmatched
+
+
+def _swap_others(design, others_tokens, template, t_orig1, repl1) -> tuple:
+    """After the first instance is done: swap every other instance the same way. Returns (done, notes)."""
+    root = design.rootComponent
+    # Where the replacement ended up relative to the original it replaced.
+    rel = repl1.transform2.copy()
+    inv = t_orig1.copy()
+    inv.invert()
+    rel.transformBy(inv)
+    done_n, notes = 0, []
+    for tok in others_tokens:
+        found = design.findEntityByToken(tok)
+        orig = found[0] if found else None
+        if orig is None:
+            continue
+        name = orig.name
+        t_target = rel.copy()
+        t_target.transformBy(orig.transform2)
+        before = snapshot(design)
+        old_tokens = relation_tokens(root)
+        repl = root.occurrences.addExistingComponent(repl1.component, t_target)
+        try:
+            refs = _collect_references(orig, design)
+            _init_mapping(orig, repl, refs)
+            _mapping["preview_enabled"] = False
+            missing = _map_from_template(template, orig, repl)
+            if missing:
+                repl.deleteMe()
+                notes.append(f"{name}: not swapped, its joints differ from the first one "
+                             f"({'; '.join(missing[:3])}{'…' if len(missing) > 3 else ''})")
+                continue
+            orig_token = orig.entityToken
+            report = _do_supplant(orig, repl, design)
+            expected = {t: a for t, a in before.items() if t != orig_token and t != repl.entityToken}
+            note = fix_flips(design, expected, repl, t_target.asArray(), old_tokens)
+            if note:
+                notes.append(note)
+            for line in (report or "").splitlines():
+                if any(w in line.lower() for w in ("skip", "fail", "not mapped", "could not", "error")):
+                    notes.append(f"{name}: {line.strip()}")
+            done_n += 1
+        except Exception as exc:
+            notes.append(f"{name}: {exc}")
+    return done_n, notes
+
+
+def swap_identical(orig_occ, repl_occ, design) -> str:
+    """Supplant with no picking, for a replacement with the same geometry in the same place (Raise As Fastener).
+
+    repl_occ must sit exactly where orig_occ is. Every joint and constraint row is mapped to the geometry
+    at the same spot, then the normal Supplant rebuild runs and removes orig_occ. Returns Supplant's report.
+    """
+    refs = _collect_references(orig_occ, design)
+    _init_mapping(orig_occ, repl_occ, refs)
+    _mapping["preview_enabled"] = False
+    for item in _mapping.get("all_items", []):
+        try:
+            ent = _orig_entity_for_item(item, orig_occ)
+            ent, key = _entity_key(ent) if ent is not None else (None, None)
+            if ent is None:
+                continue
+            pt = _entity_ref_point(ent, key)
+            if pt is None:
+                continue
+            # No pick normal: same geometry, so the original flip state is already right (no auto-flip).
+            _mapping["done"][_item_token(item)] = (pt, key, item[1], item[2], repl_occ.transform.copy(), None)
+        except Exception:
+            pass
+    try:
+        return _do_supplant(orig_occ, repl_occ, design)
+    finally:
+        _mapping["executed"] = True
+        _mapping.clear()
 
 
 def _collect_references(orig_occ, design) -> dict:

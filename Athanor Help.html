@@ -21,11 +21,12 @@
 <body>
 
 <h1>Athanor</h1>
-<p class="sub">Assembly tools for Autodesk Fusion &mdash; version 1.1.0 &mdash; Danecca Ltd</p>
+<p class="sub">Assembly tools for Autodesk Fusion &mdash; version 1.2.0 &mdash; Danecca Ltd</p>
 
-<p>Athanor adds five tools to Fusion's Design workspace: <b>Petrify</b>, <b>Say Mass</b>,
-<b>Supplant</b>, <b>Proliferate</b> and <b>Groma</b>. They are for heavy, repetitive assembly work:
-simplifying a model, setting its mass, swapping parts, placing many copies and building construction geometry.</p>
+<p>Athanor adds six tools to Fusion's Design workspace: <b>Petrify</b>, <b>Say Mass</b>,
+<b>Supplant</b>, <b>Proliferate</b>, <b>Groma</b> and <b>Raise As Fastener</b>. They are for heavy, repetitive
+assembly work: simplifying a model, setting its mass, swapping parts, placing many copies, building construction
+geometry and turning your own parts into fasteners.</p>
 
 <h2>Installation</h2>
 <ol>
@@ -40,7 +41,7 @@ simplifying a model, setting its mass, swapping parts, placing many copies and b
       <b>Utilities &gt; Add-Ins &gt; Scripts and Add-Ins</b>.</li>
   <li>The tools appear in the <b>Design</b> workspace, <b>Solid</b> tab:
       Petrify and Say Mass in the <b>Modify</b> panel, Supplant and Proliferate in the <b>Assemble</b> panel,
-      Groma in the <b>Construct</b> panel.</li>
+      Groma in the <b>Construct</b> panel, Raise As Fastener in the <b>Insert</b> panel.</li>
 </ol>
 
 <table>
@@ -50,6 +51,7 @@ simplifying a model, setting its mass, swapping parts, placing many copies and b
   <tr><td>Supplant</td><td>Solid &gt; Assemble</td><td>Replace a component and carry its joints and constraints across.</td></tr>
   <tr><td>Proliferate</td><td>Solid &gt; Assemble</td><td>Place many copies of a component on matching joints or constraints.</td></tr>
   <tr><td>Groma</td><td>Solid &gt; Construct</td><td>Construction planes, axes and points from up to three references, the Creo way.</td></tr>
+  <tr><td>Raise As Fastener</td><td>Solid &gt; Insert</td><td>Turn one of your own parts into a Fusion fastener and swap it in.</td></tr>
 </table>
 
 <h2>Petrify</h2>
@@ -110,6 +112,9 @@ its source parts hidden), Petrify fills that body's cavities in place and keeps 
 <p>Joints and constraints on sub-components inside the original are found too, and faces on the replacement's
 sub-components can be picked. Closing the panel without executing removes the preview and puts the replacement back where it was.
 The whole replacement is one undo step: one Undo restores the original assembly.</p>
+<p>If the original has other instances, tick <b>Also swap the other N instances</b> before executing. Your picks are
+repeated on every other instance at the top level of the assembly; each replacement is checked to land where it should
+and wrong flips are corrected. Instances whose joints differ from the first one are left alone and listed.</p>
 
 <h2>Proliferate</h2>
 <p class="where">Solid &gt; Assemble &gt; Proliferate</p>
@@ -177,13 +182,42 @@ combination, Groma builds hidden helper planes, axes, points or sketches and gro
 timeline, so it still follows the model when it changes. You can remove a reference or change a constraint at any time,
 even while picking.</p>
 
+<h2>Raise As Fastener</h2>
+<p class="where">Solid &gt; Insert &gt; Raise As Fastener</p>
+<p>Turns one of your own parts into a real Fusion fastener: it is listed under <b>Fasteners</b> in the browser, like the
+parts from Fusion's fastener library. Fusion records this inside the fastener's own file, so Raise makes a new fastener
+file from a blank one that ships with Athanor and copies your part's bodies, materials and colours into it. Feature
+history and sub-components are not copied.</p>
+<ol>
+  <li>Open the part, or an assembly that uses it. In an assembly, click <b>Pick component</b> and click the part.</li>
+  <li>Choose the hub folder the fastener goes into (<b>Choose folder&hellip;</b> or <b>Use current folder</b>).
+      The folder is remembered.</li>
+  <li>Click <b>Raise</b>.</li>
+</ol>
+<ul>
+  <li><b>In an assembly</b>, every instance of the part is swapped for the fastener with its joints and constraints,
+      wrong flips are corrected automatically, and the old part's file is renamed <code>&hellip;_OLD</code>.
+      The assembly must be saved first.</li>
+  <li><b>A part on its own</b> must be saved first. The fastener opens, and the original is renamed
+      <code>&hellip;_OLD</code> and closed. With <b>Move source model to trash</b> ticked, it is also deleted,
+      unless another design uses it.</li>
+  <li>If the folder already holds a fastener with the same name, Raise offers to use that one instead of making
+      a new one.</li>
+</ul>
+
+<h2>Updates</h2>
+<p>Each time Fusion starts, Athanor checks GitHub (<code>github.com/Danecca-Ltd/Athanor</code>) for a newer version
+in the background. If there is one, it is downloaded and installed, and a message asks you to restart Fusion to use
+it. Nothing about you or your designs is sent. To switch this off, put an empty file named <code>NO_AUTOUPDATE</code>
+in the <code>Athanor.bundle</code> folder.</p>
+
 <h2>Tips and troubleshooting</h2>
 <ul>
   <li>The tools appear only in the Design workspace's Solid tab.</li>
   <li>If a button is missing, open <b>Utilities &gt; Add-Ins &gt; Scripts and Add-Ins</b>, find Athanor and click Run.
       Turn on <i>Run on Startup</i> to load it automatically.</li>
   <li>Error details are written to Fusion's Text Commands window (<b>View &gt; Show Text Commands</b>) with an <code>[Athanor]</code> prefix.</li>
-  <li>Athanor works entirely on your computer. It needs no account or sign-in and sends no data anywhere.</li>
+  <li>Athanor needs no account or sign-in. Apart from the update check it works entirely on your computer and sends no data anywhere.</li>
 </ul>
 
 <h2>Uninstall</h2>

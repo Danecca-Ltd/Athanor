@@ -1,12 +1,15 @@
 """Athanor - a Fusion add-in toolkit.
 
-Five tools, loaded from sub-folders of this add-in:
+Six tools, loaded from sub-folders of this add-in:
 
 - Petrify      (Solid > Modify): turn an assembly into one solid body with the same mass.
 - Say Mass     (Solid > Modify): give bodies a target mass by tuning material density.
 - Supplant     (Solid > Assemble): replace a component and carry its joints over.
 - Proliferate  (Solid > Assemble): duplicate a component at matching joints or constraints.
 - Groma        (Solid > Construct): construction planes, axes and points the Creo way.
+- Raise As Fastener (Insert): turn your own part into a Fusion fastener.
+
+Athanor updates itself: see updater.py.
 """
 
 import adsk.core
@@ -17,7 +20,7 @@ import os
 import sys
 import traceback
 
-ATHANOR_VERSION = '1.1.0'
+ATHANOR_VERSION = '1.2.0'
 
 _CONTENTS = os.path.dirname(os.path.abspath(__file__))
 
@@ -26,6 +29,8 @@ _PETRIFY_KEY = 'athanor_petrify_core'
 _SUPPLANT_KEY = 'athanor_supplant_core'
 _PROLIFERATE_KEY = 'athanor_proliferate_cmd'
 _GROMA_KEY = 'athanor_groma_core'
+_RAISE_KEY = 'athanor_raise_core'
+_UPDATER_KEY = 'athanor_updater'
 
 handlers = []
 
@@ -100,7 +105,19 @@ def run(context):
         except Exception:
             _log('Groma failed to load:\n' + traceback.format_exc())
 
+        # Raise As Fastener (Insert panel; it finds the panel itself). Uses Supplant to swap instances.
+        try:
+            _load_sub(_RAISE_KEY, os.path.join('raise_fastener', 'raise_core.py')).register(ui, handlers)
+        except Exception:
+            _log('Raise As Fastener failed to load:\n' + traceback.format_exc())
+
         _log(f'v{ATHANOR_VERSION} loaded')
+
+        # Check GitHub for a newer Athanor in the background; installs it and asks for a restart.
+        try:
+            _load_sub(_UPDATER_KEY, 'updater.py').start(ATHANOR_VERSION, _CONTENTS, _log)
+        except Exception:
+            _log('Updater failed to start:\n' + traceback.format_exc())
     except Exception:
         if ui:
             ui.messageBox('Athanor could not start:\n{}'.format(traceback.format_exc()), 'Athanor')
@@ -117,10 +134,18 @@ def stop(context):
             except Exception:
                 pass
 
-        groma = sys.modules.get(_GROMA_KEY)
-        if groma:
+        for key in (_GROMA_KEY, _RAISE_KEY):
+            mod = sys.modules.get(key)
+            if mod:
+                try:
+                    mod.unregister(ui)
+                except Exception:
+                    pass
+
+        upd = sys.modules.get(_UPDATER_KEY)
+        if upd:
             try:
-                groma.unregister(ui)
+                upd.stop()
             except Exception:
                 pass
 
