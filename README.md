@@ -121,3 +121,8 @@ Athanor.bundle/
     groma/              Groma
     raise_fastener/     Raise As Fastener (donor/donor.f3d is the blank fastener file it starts from)
 ```
+
+## License
+
+Public domain ([The Unlicense](LICENSE)). Use, change, share or sell Athanor however you like, with or without
+credit. It comes with no warranty.
