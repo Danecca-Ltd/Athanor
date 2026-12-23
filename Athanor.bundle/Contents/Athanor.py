@@ -20,7 +20,7 @@ import os
 import sys
 import traceback
 
-ATHANOR_VERSION = '1.2.0'
+ATHANOR_VERSION = '1.3.0'
 
 _CONTENTS = os.path.dirname(os.path.abspath(__file__))
 

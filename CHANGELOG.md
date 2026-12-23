@@ -1,5 +1,21 @@
 # Changelog
 
+## [v1.3.0] - 2026-12-23 - Petrify 2.4.0: Gutted, Heavy parts, results in a new design
+
+- Petrify **Fill = Gutted (outside parts only)** (from ConFusion 4.13.0): keeps just the parts
+  that can be seen from outside, copied as they are with their colours, and leaves everything inside
+  out. No union and no fill, so it takes minutes on big assemblies. Made for a STEP for a customer
+  with no internals. Visibility is worked out by drawing the part meshes from 26 directions in
+  background processes.
+- **Heavy parts** (Gutted): parts with modelled threads or dense vendor geometry, which make a STEP
+  huge, can be kept, replaced with plain blocks, or left out. The summary lists them.
+- Gutted always puts its result in a new, unsaved design; your design is not changed. One material,
+  tuned to the original mass (or a mass you type), and the centre-of-mass point as in the other modes.
+- New option **Put the result in a new design** for sealed and envelope fill, on by default and
+  remembered; recommended for larger assemblies, where adding the result to the assembly makes
+  Fusion recompute it. Off: the result goes into a new component as before.
+- **Delete source bodies and clear timeline** is removed: the new-design option does its job.
+
 ## [v1.2.0] - 2026-12-22 - Raise As Fastener; Supplant swaps every instance; automatic updates
 
 - New tool **Raise As Fastener** in Solid > Insert (from ConFusion 4.11.0): turns one of your own

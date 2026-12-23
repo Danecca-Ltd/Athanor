@@ -1,6 +1,6 @@
 ﻿# Athanor
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Last Updated:** December 22, 2026
 
 Athanor is a set of six assembly and construction tools for Autodesk Fusion. It is named after the
@@ -10,7 +10,7 @@ Step-by-step instructions for every tool are in the **[user guide](GUIDE.md)**.
 
 | Tool | Where | What it does |
 |---|---|---|
-| **Petrify** | Solid > Modify | Turns the visible assembly into one solid body in a new component. Internal cavities are filled and the material density is tuned so the body weighs what the assembly weighs (or a mass you type). With Keep colors on, each face keeps the color of the part it came from. With Delete source bodies and clear timeline on, the design becomes just the petrified body, with a clear timeline. On a single-body design it fills that body's cavities in place. One undo step. |
+| **Petrify** | Solid > Modify | Turns the visible assembly into one solid body, in a new design (recommended for larger assemblies; your design is left unchanged) or a new component. Internal cavities are filled and the material density is tuned so the body weighs what the assembly weighs (or a mass you type). With Keep colors on, each face keeps the color of the part it came from. Fill = Gutted instead keeps only the parts seen from outside, as they are, in a new design: a STEP for a customer with no internals, in minutes; Heavy parts keeps, blocks out or leaves out modelled threads and dense vendor parts. On a single-body design it fills that body's cavities in place. One undo step. |
 | **Say Mass** | Solid > Modify | Gives the selected bodies a target mass by tuning a copy of their material's density. |
 | **Supplant** | Solid > Assemble | Replaces one component with another. Lists every joint and constraint on the original; you pick the matching face or edge on the replacement in the viewport, and Supplant rebuilds them all on the replacement and removes the original. Can repeat the same picks on every other instance. One undo step. |
 | **Proliferate** | Solid > Assemble | Duplicates a jointed component onto matching joint origins (with *Select similar* to find matching holes by diameter), or duplicates a constrained component with its constraints, where each constraint keeps a constant reference or takes a new one per copy. One undo step. |
@@ -102,8 +102,8 @@ A bundle inside a git working copy, or with a file named `NO_AUTOUPDATE` in it, 
 and `PackageContents.xml` (twice), add a CHANGELOG entry, commit, then tag and push:
 
 ```
-git tag v1.2.0
-git push origin master v1.2.0
+git tag v1.3.0
+git push origin master v1.3.0
 ```
 
 ## Layout

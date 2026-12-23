@@ -21,9 +21,9 @@ To install, see the [README](README.md#install). The same guide ships in the zip
 
 *Solid > Modify > Petrify*
 
-Turns the visible assembly into a single solid body that keeps its outside shape and weight. Your original
-design is left unchanged (unless you tick **Delete source bodies and clear timeline**), and the whole run is
-one undo step.
+Turns the visible assembly into a single solid body that keeps its outside shape and weight. With **Put
+the result in a new design** ticked (the default) your design is left unchanged; otherwise the result is a
+new component in it and the whole run is one undo step.
 
 1. Show the bodies you want included and hide anything you don't.
 2. Run Petrify. Under **Mass**, choose **Inherit from model** (the assembly's own mass) or **Set manually**
@@ -35,6 +35,13 @@ one undo step.
      to the outside, for a simpler block-like shape. **Detail** and **Wall thickness** control how fine the
      envelope is. Parts that lie wholly inside the fill are skipped, which saves a lot of time on big
      assemblies.
+   - **Gutted (outside parts only)** doesn't make one body at all: it keeps the parts that can be seen from
+     outside, copied as they are with their colors, and leaves everything inside out. Made for a STEP for a
+     customer with no internals; minutes even on assemblies with thousands of parts. **Detail** sets how
+     small a part can be and still count as seen. **Heavy parts** decides what happens to parts with
+     modelled threads or dense vendor geometry, which make a STEP huge: keep them, replace them with plain
+     blocks, or leave them out. The result always goes into a new design, with one material tuned to the
+     mass. Parts that show through vents or openings count as outside.
 4. For a very large assembly, tick **Skin only (faster)** (Envelope only). Only the parts the envelope sees
    from outside are united and the fill stands in for the rest, which can cut hours to minutes. A small
    outside part that no ray happens to hit (a screw head, a small connector) can be left out; a finer
@@ -44,11 +51,11 @@ one undo step.
 6. Leave **Keep colors** ticked to give each face of the result the color of the part it came from. Filled
    cavities and envelope faces take the most common color.
 7. Optionally tick **Copy center of mass** to add a *Center of mass* construction point.
-8. Optionally tick **Delete source bodies and clear timeline**. After petrifying, the design becomes the
-   petrified body alone: source components, joints, sketches and construction geometry are deleted, the
-   body moves into the root component and the timeline is cleared (Fusion keeps one Base Feature holding
-   the geometry). One Undo restores the original assembly. Once ticked, the option stays ticked.
-9. Click **OK**. The result is a new component, *&lt;name&gt; petrified*, with its own material whose density is
+8. Leave **Put the result in a new design** ticked (recommended for larger assemblies: adding the result to
+   a big assembly makes Fusion recompute it, which can take a long time). The result opens as a new,
+   unsaved design, ready to save or export as STEP. Untick it to get a new component in your design
+   instead. The choice is remembered.
+9. Click **OK**. The result is one body, *&lt;name&gt; petrified*, with its own material whose density is
    set so the body weighs exactly the target mass.
 
 **Single-body mode:** if exactly one solid body is visible (for example a petrified body with its source

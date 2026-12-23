@@ -12,13 +12,21 @@ assembly into one solid "petrified" body in a new internal component:
    their faces. Through-holes, pockets and gaps that reach the outside stay open.
    With Fill = Envelope, everything enclosed along X, Y and Z is also filled,
    even if the inside leaks to the outside (see "Envelope fill" below).
-3. The result goes into a new component "<name> petrified", with a copy of
+3. The result goes into a new, unsaved design (the source design is not changed;
+   recommended for large assemblies) or, if the user unticks that, a new component
+   in the design: one body "<name> petrified", with a copy of
    the default material, "<name> material", whose density is tuned so the
    petrified body weighs exactly what the original bodies weigh, or a mass the
    user types into the dialog.
 4. Optionally, a construction point "Center of mass" marks the original
    centre of mass.
 The source design is never modified.
+
+Fill = Gutted skips all of that: no union and no fill. The parts that can be seen
+from outside are copied as they are, with their own colors, into a new, unsaved
+design (the source design is not changed); everything inside is left out (see
+"Gutted mode" below).
+Made for a customer STEP with no internals; minutes instead of hours.
 
 Single-body mode (exactly one visible solid body, e.g. a petrified body with its
 source parts hidden, or a one-body part) fills that body's cavities in place
@@ -53,14 +61,14 @@ def _addins_install_path():
         return ''
     return os.path.join(base, 'Autodesk', 'ApplicationPlugins')
 
-PETRIFY_VERSION = '2.3.0'
+PETRIFY_VERSION = '2.4.0'
 
 # Command IDs keep the add-in's former name (Shrinkwrap) so Fusion toolbar
 # customisations made before the rename keep working. Don't rename them.
 CMD_ID = 'DaneccaShrinkwrapCmd'
 CMD_NAME = 'Petrify'
 CMD_TOOLTIP = ('Create a solid body from the external surfaces of the whole design, '
-               'in a new component, with a material that matches the original mass. '
+               'in a new design or component, with a material that matches the original mass. '
                'On a single-body design, fills that body\'s cavities in place.')
 WORKSPACE_ID = 'FusionSolidEnvironment'
 PANEL_ID = 'SolidModifyPanel'
@@ -130,21 +138,22 @@ INPUT_MASS_SOURCE = 'mass_source'
 INPUT_MASS = 'manual_mass'
 INPUT_INFO = 'info'
 INPUT_COLORS = 'keep_colors'
-INPUT_FLATTEN = 'flatten'
 INPUT_SKIN = 'skin_only'
 INPUT_ESTIMATE = 'estimate'
-FLATTEN_LABEL = 'Delete source bodies and clear timeline'
+INPUT_HEAVY = 'heavy_parts'
+INPUT_NEW_DESIGN = 'new_design'
 FILL_SEALED = 'Sealed cavities only'
 FILL_ENVELOPE = 'Envelope (fill all internals)'
+FILL_GUTTED = 'Gutted (outside parts only)'
 MASS_FROM_MODEL = 'Inherit from model'
 MASS_MANUAL = 'Set manually'
 
 # Dialog choices remembered between runs in this Fusion session.
 _last_options = {'add_com': True, 'envelope': False, 'detail': DETAIL_COARSE,
                  'wall': DEFAULT_WALL, 'manual': False, 'mass': None, 'colors': True,
-                 'skin': False}
+                 'skin': False, 'gutted': False}
 
-# Choices remembered across Fusion sessions (only "flatten" so far).
+# Choices remembered across Fusion sessions (Heavy parts, new design).
 SETTINGS_FILE = os.path.join(LOG_DIR, 'settings.json')
 
 
@@ -1230,6 +1239,32 @@ def _is_parametric(design):
     return design.designType == adsk.fusion.DesignTypes.ParametricDesignType
 
 
+def _new_direct_document():
+    """A new, unsaved direct-modelling design, made active. Returns (document, design).
+
+    Petrify's results go into their own design: adding them to a big parametric assembly
+    makes Fusion recompute it (minutes, or a hang), and a separate file is what the
+    result is for anyway (a customer STEP, a stand-in part).
+    """
+    app = _app()
+    doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
+    new = adsk.fusion.Design.cast(doc.products.itemByProductType('DesignProductType'))
+    new.designType = adsk.fusion.DesignTypes.DirectDesignType
+    return doc, new
+
+
+def _close_quietly(doc, home=None):
+    try:
+        doc.close(False)
+    except Exception:
+        pass
+    try:
+        if home and home.isValid:
+            home.activate()
+    except Exception:
+        pass
+
+
 def _create_output(design, body, base_name, com_point):
     """New internal component holding the petrified body and CoM point."""
     root = design.rootComponent
@@ -1369,7 +1404,7 @@ class _ColorSources:
         return ('none', None)
 
 
-def _match_colors(design, occ, progress, sources=None):
+def _match_colors(design, occ, progress, sources=None, search_root=None):
     """For each petrified body, the appearance of the source face behind each face.
 
     The source face is the visible non-Petrify face found at a point on the
@@ -1377,8 +1412,10 @@ def _match_colors(design, occ, progress, sources=None):
     _ColorSources); None searches the whole design for every face. Returns a list
     with one (main, [(face index, appearance)], face count) per body, main being the
     appearance covering the most area, or None if cancelled.
+    design: where appearances are copied to (the result's design); search_root: the
+    component to search for source faces (the source design's root), default design's.
     """
-    root = design.rootComponent
+    root = search_root or design.rootComponent
     face_type = adsk.fusion.BRepEntityTypes.BRepFaceEntityType
     cache = {}
     plan = []
@@ -1486,68 +1523,6 @@ def _apply_colors(design, comp, plan, progress):
             if main is not None and k < comp.bRepBodies.count:
                 comp.bRepBodies.item(k).appearance = main
     return matched, total, len(used)
-
-
-def _clear_root(root, keep):
-    """Delete everything in the root component except the bodies in keep.
-
-    Joints go first so deleting the occurrences they connect doesn't fail.
-    Returns the number of items deleted.
-    """
-    deleted = 0
-    for collection in (root.joints, root.asBuiltJoints, root.rigidGroups, root.jointOrigins,
-                       root.occurrences, root.sketches, root.constructionPoints,
-                       root.constructionAxes, root.constructionPlanes, root.meshBodies,
-                       root.bRepBodies):
-        for item in [collection.item(i) for i in range(collection.count)]:
-            if any(item == k for k in keep):
-                continue
-            try:
-                if item.deleteMe():
-                    deleted += 1
-            except Exception:
-                pass
-    return deleted
-
-
-def _flatten_to_root(design, comp, material, base_name, com_point):
-    """Turn the design into just the petrified body, in the root, with no history.
-
-    Switches to direct modeling (which drops the timeline), moves the petrified
-    bodies into the root component, deletes everything else (source components,
-    their joints, root bodies, sketches and construction geometry, and the
-    petrified component), then switches back to parametric modeling.
-    Returns (bodies kept, items deleted).
-    """
-    root = design.rootComponent
-    if _is_parametric(design):
-        design.designType = adsk.fusion.DesignTypes.DirectDesignType
-
-    kept = []
-    for body in [comp.bRepBodies.item(i) for i in range(comp.bRepBodies.count)]:
-        moved = body.moveToComponent(root)
-        if not moved:
-            raise PetrifyError('Could not move the petrified body to the root component.')
-        kept.append(moved)
-
-    deleted = _clear_root(root, kept)
-
-    for i, body in enumerate(kept):
-        body.name = base_name if i == 0 else f'{base_name} {i + 1}'
-    try:
-        root.material = material
-    except Exception:
-        pass
-    if com_point:
-        try:
-            cp = _add_com_point_direct(root, com_point)
-            if cp:
-                cp.name = COM_POINT_NAME
-        except Exception:
-            pass
-
-    design.designType = adsk.fusion.DesignTypes.ParametricDesignType
-    return len(kept), deleted
 
 
 def _replace_body(design, body, new_root_space):
@@ -1714,16 +1689,16 @@ def _density_g_cm3(mass, bodies):
 # ----------------------------------------------------------------------------
 
 def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colors=True,
-                 flatten=False, skin_only=False):
+                 skin_only=False, new_design=True):
     """Assembly mode. Returns a summary message, or None if cancelled.
 
     add_com: create the "Center of mass" point.
     keep_colors: give the petrified faces the appearances of their source faces.
-    flatten: then leave only the petrified body, in the root, with a clear timeline.
     envelope: also fill everything enclosed along X, Y and Z (leak tolerant).
     detail: envelope detail level, a key of DETAIL_CELLS.
     wall: envelope wall thickness in cm.
     manual_mass: target mass in kg, or None to inherit the model's mass.
+    new_design: put the result in a new, unsaved design (else a new component here).
     skin_only: (envelope only) unite just the bodies the rays hit from outside; the fill
         stands in for the rest. Much faster; small outside parts between rays may be lost.
     """
@@ -1853,9 +1828,34 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
             inside = []
 
     base_name = _base_name(design)
-    _log(f'Creating component "{base_name} petrified" ({merged.faces.count} faces)')
-    with timings.phase('Create component'):
-        occ, comp, has_com = _create_output(design, merged, base_name, com_point)
+    home = _app().activeDocument
+    doc = None
+    if new_design:
+        _log(f'Creating a new design for "{base_name} petrified" ({merged.faces.count} faces)')
+        with timings.phase('Create design'):
+            doc, target = _new_direct_document()
+            comp = target.rootComponent
+            body = comp.bRepBodies.add(merged)
+            if not body:
+                _close_quietly(doc, home)
+                raise PetrifyError('Fusion refused to add the petrified body to the new design.')
+            body.name = f'{base_name} petrified'
+            com = None
+            if com_point:
+                try:
+                    com = _add_com_point_direct(comp, com_point)
+                    if com:
+                        com.name = COM_POINT_NAME
+                except Exception:
+                    com = None
+            has_com = com is not None
+        holder = comp            # its bodies are in root (world) space
+    else:
+        _log(f'Creating component "{base_name} petrified" ({merged.faces.count} faces)')
+        with timings.phase('Create component'):
+            occ, comp, has_com = _create_output(design, merged, base_name, com_point)
+        target = design
+        holder = occ             # proxies, so faces are in root space
 
     def assign(material):
         comp.material = material
@@ -1864,7 +1864,7 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
 
     _log('Setting material and mass')
     with timings.phase('Material'):
-        material = _material_copy(design, f'{base_name} material', None)
+        material = _material_copy(target, f'{base_name} material', None)
         mass = _tune_density(material, assign,
                              lambda: comp.getPhysicalProperties(ACCURACY).mass, target_mass)
 
@@ -1876,24 +1876,21 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         try:
             with timings.phase('Colors'):
                 # Only united bodies can be behind a petrified face: look there first.
-                plan = _match_colors(design, occ, progress, to_unite)
+                plan = _match_colors(target, holder, progress, to_unite, design.rootComponent)
                 if plan is not None:
-                    colors = _apply_colors(design, comp, plan, progress)
+                    colors = _apply_colors(target, comp, plan, progress)
         finally:
             progress.hide()
         if colors is None:
+            if doc:
+                _close_quietly(doc, home)
             return None
         _log(f'Colors: {colors[0]} of {colors[1]} faces matched, {colors[2]} appearances')
 
     density = _density_g_cm3(mass, comp.bRepBodies)
-    if flatten:
-        _log('Deleting source bodies and clearing the timeline')
-        with timings.phase('Clear'):
-            kept, deleted = _flatten_to_root(design, comp, material, base_name,
-                                             com_point if has_com else None)
-        _log(f'Flattened: {kept} bodies kept in the root, {deleted} items deleted')
-        first = (f'The design is now the petrified body "{base_name}" alone, with a clear '
-                 f'timeline ({deleted} source items deleted).')
+    if new_design:
+        first = (f'Made a new design with the petrified body of "{base_name}". It is open and not '
+                 f'saved yet: save it, or export it (File > Export, STEP). Your design is unchanged.')
     else:
         first = f'Created component "{comp.name}".'
 
@@ -1954,6 +1951,488 @@ def _run_petrify(design, add_com, envelope, detail, wall, manual_mass, keep_colo
         'unite_bodies': len(to_unite), 'unite_faces': _face_count(to_unite),
         'union_s': round(timings.seconds('Union'), 1),
         'rays': caster_rays, 'ray_s': round(timings.seconds('Envelope rays'), 1),
+        'total_s': round(timings.total(), 1)})
+    return _finish_summary(lines, notes, timings)
+
+
+# ----------------------------------------------------------------------------
+# Gutted mode
+#
+# No union at all: the parts that can be seen from outside are copied as they
+# are (own colors; one material tuned to the mass, as in the other modes) into a new design; everything inside is left
+# out. Which parts can be seen is worked out from their meshes, drawn into a
+# depth buffer from 26 directions (gutted_render.py), by Fusion's own Python in
+# parallel worker processes, or inside Fusion if that interpreter isn't found.
+# A part is kept if it is the nearest thing in at least one pixel, so internals
+# showing through a vent or an opening are kept too.
+# ----------------------------------------------------------------------------
+
+GUTTED_PIXELS = {DETAIL_COARSE: 400, DETAIL_NORMAL: 800, DETAIL_FINE: 1600}   # along the box diagonal
+GUTTED_MIN_PIXEL = 0.002        # 20 µm
+GUTTED_FACE_COLORS_MAX = 2000  # face colors are copied only for parts with fewer faces (slow on proxies)
+GUTTED_SECONDS_PER_BODY = 0.02  # rough guide for the estimate (meshing + visibility)
+
+
+def _gutted_module():
+    import importlib.util
+    key = 'petrify_gutted_render'
+    mod = sys.modules.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(_HERE, 'gutted_render.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules[key] = mod
+    return mod
+
+
+def _python_exe():
+    """Fusion's own Python interpreter, or None."""
+    here = os.path.dirname(sys.executable or '')
+    if sys.platform == 'win32':
+        candidates = [os.path.join(here, 'Python', 'python.exe'), os.path.join(here, 'python.exe')]
+    else:
+        import glob
+        candidates = [os.path.join(here, 'python3')] + sorted(glob.glob(os.path.join(
+            here, '..', 'Frameworks', 'Python.framework', 'Versions', '*', 'bin', 'python3')))
+    for path in candidates:
+        if os.path.isfile(path) and 'fusion' not in os.path.basename(path).lower():
+            return os.path.normpath(path)
+    return None
+
+
+def _render_external(python, mesh_path, out, pix, progress):
+    """Run gutted_render.py in Fusion's Python. The seen set, None if cancelled, False if it failed."""
+    import subprocess
+    flags = 0x08000000 if sys.platform == 'win32' else 0       # CREATE_NO_WINDOW
+    workers = max(1, min(13, (os.cpu_count() or 2) - 1))
+    err_path = out + '.err'
+    with open(err_path, 'w') as err:
+        proc = subprocess.Popen([python, '-I', os.path.join(_HERE, 'gutted_render.py'),
+                                 mesh_path, out, repr(pix), str(workers)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
+                                creationflags=flags)
+        _log(f'Gutted: rendering in {workers} worker processes ({python})')
+        while proc.poll() is None:
+            time.sleep(0.1)
+            adsk.doEvents()
+            try:
+                with open(out + '.progress') as f:
+                    progress.progressValue = int(f.read() or 0)
+            except Exception:
+                pass
+            if progress.wasCancelled:
+                if sys.platform == 'win32':
+                    subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+                else:
+                    proc.kill()
+                return None
+    if proc.returncode != 0 or not os.path.isfile(out):
+        try:
+            with open(err_path) as f:
+                _log('Gutted: external render failed:\n' + f.read()[-2000:])
+        except Exception:
+            pass
+        return False
+    with open(out) as f:
+        return set(json.load(f)['seen'])
+
+
+def _gutted_visible(bodies, detail, timings, triangles=None):
+    """Indices of the bodies seen from outside, or None if cancelled.
+
+    triangles: a list to fill with each body's mesh triangle count (for the heavy-part check).
+    """
+    import tempfile
+    gr = _gutted_module()
+    ui = _app().userInterface
+    progress = ui.createProgressDialog()
+    progress.isCancelButtonShown = True
+    folder = tempfile.mkdtemp(prefix='petrify_gutted_')
+    mesh_path = os.path.join(folder, 'meshes.bin')
+    out = os.path.join(folder, 'seen.json')
+    low = adsk.fusion.TriangleMeshQualityOptions.LowQualityTriangleMesh
+    try:
+        progress.show(CMD_NAME, 'Meshing body %v of %m', 0, max(1, len(bodies)))
+        with timings.phase('Meshing'):
+            writer = gr.MeshWriter(mesh_path, len(bodies))
+            try:
+                for i, b in enumerate(bodies):
+                    if i % PROGRESS_EVERY == 0:
+                        progress.progressValue = i
+                        adsk.doEvents()
+                        if progress.wasCancelled:
+                            return None
+                    try:
+                        calc = b.meshManager.createMeshCalculator()
+                        calc.setQuality(low)
+                        mesh = calc.calculate()
+                        writer.add(mesh.nodeCoordinatesAsDouble, mesh.nodeIndices)
+                        if triangles is not None:
+                            triangles.append(mesh.triangleCount)
+                    except Exception:
+                        writer.add()
+                        if triangles is not None:
+                            triangles.append(0)
+                        _log(f'Gutted: could not mesh "{_body_label(b)}"; it is treated as hidden')
+            finally:
+                writer.close()
+        _log(f'Gutted: meshes written ({os.path.getsize(mesh_path) / 1e6:.0f} MB)')
+
+        mn, mx = _extent(bodies)
+        diagonal = math.sqrt(sum((b - a) ** 2 for a, b in zip(mn, mx)))
+        pix = max(diagonal / GUTTED_PIXELS.get(detail, 800), GUTTED_MIN_PIXEL)
+        _log(f'Gutted: {len(gr.DIRECTIONS)} directions, pixel {pix * 10:.3g} mm')
+        progress.show(CMD_NAME, 'Looking from direction %v of %m', 0, len(gr.DIRECTIONS))
+        with timings.phase('Visibility'):
+            python = _python_exe()
+            seen = _render_external(python, mesh_path, out, pix, progress) if python else False
+            if seen is None:
+                return None
+            if seen is False:
+                _log('Gutted: rendering inside Fusion instead (slower)')
+
+                def tick():
+                    adsk.doEvents()
+                    if progress.wasCancelled:
+                        raise _Cancelled()
+
+                def done(n):
+                    progress.progressValue = n
+
+                try:
+                    seen = gr.render_inprocess(gr.load(mesh_path), pix, tick, done)
+                except _Cancelled:
+                    return None
+        return seen
+    finally:
+        progress.hide()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _shown_body_appearance(body):
+    """The appearance a (proxy) body is shown with, occurrence overrides included."""
+    src = adsk.core.AppearanceSourceTypes
+    try:
+        if body.appearanceSourceType in (src.BodyAppearanceSource, src.OverrideAppearanceSource,
+                                         src.OccurrenceAppearanceSource):
+            return body.appearance
+    except Exception:
+        pass
+    occ = body.assemblyContext
+    while occ:
+        try:
+            if occ.appearance:
+                return occ.appearance
+        except Exception:
+            pass
+        occ = occ.assemblyContext
+    return body.appearance
+
+
+def _design_material(design, material, cache):
+    """material as a material of this design (copied in if needed), or None."""
+    if material is None:
+        return None
+    key = material.name
+    if key not in cache:
+        found = None
+        for lookup in (lambda: design.materials.itemByName(material.name),
+                       lambda: design.materials.addByCopy(material, material.name)):
+            try:
+                found = lookup()
+            except Exception:
+                found = None
+            if found:
+                break
+        cache[key] = found
+    return cache[key]
+
+
+# Heavy parts: geometry that bloats a STEP file far beyond what the part is worth, typically
+# modelled threads, knurls and dense vendor models. Measured as spline points (NURBS edge and
+# face control points) per cm² of the part's bounding box surface. Only parts whose mesh is
+# dense are measured (cheap screen), and each distinct part only once.
+HEAVY_KEEP = 'Keep as they are'
+HEAVY_BLOCK = 'Replace with blocks'
+HEAVY_DROP = 'Leave out'
+HEAVY_CHOICES = (HEAVY_KEEP, HEAVY_BLOCK, HEAVY_DROP)
+HEAVY_SCREEN_TRIANGLES = 100      # mesh triangles per cm² of box surface worth measuring
+HEAVY_POINTS_PER_CM2 = 300        # spline points per cm² of box surface that count as heavy
+HEAVY_MIN_POINTS = 3000           # never heavy below this many spline points
+HEAVY_SAMPLE = 1000               # faces / edges read per part at most (evenly spread, scaled up)
+
+
+def _box_area(body):
+    box = body.boundingBox
+    d = [h - l for l, h in zip(_box_list(box.minPoint), _box_list(box.maxPoint))]
+    return 2 * (d[0] * d[1] + d[1] * d[2] + d[0] * d[2]) or 1e-9
+
+
+def _spline_points(body, enough=None):
+    """NURBS control points of a body's faces and edges: what makes its STEP big.
+
+    Stops counting once enough is reached (the answer is then "at least enough"). Big parts are
+    sampled: at most HEAVY_SAMPLE faces and edges, evenly spread, scaled up (reading an edge's
+    geometry can take milliseconds, and a PCB has tens of thousands).
+    """
+    native = body.nativeObject or body
+    nurbs_curve = adsk.core.Curve3DTypes.NurbsCurve3DCurveType
+    nurbs_surface = adsk.core.SurfaceTypes.NurbsSurfaceType
+    points = 0.0
+    faces = native.faces
+    step = max(1, -(-faces.count // HEAVY_SAMPLE))
+    for i in range(0, faces.count, step):
+        g = faces.item(i).geometry
+        if g is not None and g.surfaceType == nurbs_surface:
+            points += g.controlPointCountU * g.controlPointCountV * step
+            if enough and points >= enough:
+                return int(points)
+    edges = native.edges
+    step = max(1, -(-edges.count // HEAVY_SAMPLE))
+    for n, i in enumerate(range(0, edges.count, step)):
+        g = edges.item(i).geometry
+        if g is not None and g.curveType == nurbs_curve:
+            points += g.controlPointCount * step
+            if enough and points >= enough:
+                return int(points)
+        if n % 200 == 0:
+            adsk.doEvents()
+    return int(points)
+
+
+def _part_key(body):
+    native = body.nativeObject or body
+    try:
+        return (native.parentComponent.name, native.name)
+    except Exception:
+        return (_body_label(body), '')
+
+
+def _find_heavy(sources, triangles, progress):
+    """{index in sources: (spline points, label)} for the heavy ones, or None if cancelled."""
+    candidates = [i for i, b in enumerate(sources)
+                  if triangles[i] / _box_area(b) >= HEAVY_SCREEN_TRIANGLES]
+    progress.show(CMD_NAME, 'Checking dense part %v of %m for heavy geometry', 0, max(1, len(candidates)))
+    measured = {}
+    heavy = {}
+    for n, i in enumerate(candidates):
+        progress.progressValue = n
+        adsk.doEvents()
+        if progress.wasCancelled:
+            return None
+        body = sources[i]
+        key = _part_key(body)
+        if key not in measured:
+            try:
+                measured[key] = _spline_points(
+                    body, max(HEAVY_MIN_POINTS, HEAVY_POINTS_PER_CM2 * _box_area(body)))
+            except Exception:
+                measured[key] = 0
+        points = measured[key]
+        if points >= HEAVY_MIN_POINTS and points / _box_area(body) >= HEAVY_POINTS_PER_CM2:
+            occ = body.assemblyContext
+            label = occ.fullPathName.split('+')[-1].rsplit(':', 1)[0] if occ else body.name
+            heavy[i] = (points, label)
+    _log(f'Heavy parts: {len(candidates)} dense candidates, {len(measured)} distinct measured, '
+         f'{len(heavy)} heavy')
+    return heavy
+
+
+def _block_for(tbm, body):
+    """A plain box filling the part's tightest box, in root space."""
+    try:
+        box = body.orientedMinimumBoundingBox
+        if box:
+            return tbm.createBox(box)
+    except Exception:
+        pass
+    b = body.boundingBox
+    lo, hi = b.minPoint, b.maxPoint
+    centre = adsk.core.Point3D.create((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2)
+    return tbm.createBox(adsk.core.OrientedBoundingBox3D.create(
+        centre, adsk.core.Vector3D.create(1, 0, 0), adsk.core.Vector3D.create(0, 1, 0),
+        hi.x - lo.x, hi.y - lo.y, hi.z - lo.z))
+
+
+def _create_gutted_document(sources, base_name, keep_colors, com_point, progress, blocks=()):
+    """A new, unsaved design holding root-space copies of sources (direct modelling).
+
+    A new document, not a component in the source design: adding a hundred bodies to a big
+    parametric design makes Fusion recompute it again and again (it hung on a 5,800-body
+    assembly), while a fresh direct-modelling design takes them in seconds. The source design
+    is left untouched. blocks: indices of sources to replace with plain boxes (heavy parts).
+    Returns (document, design, has_com, bodies copied), or None if cancelled (the new
+    document is then closed).
+    """
+    app = _app()
+    home = app.activeDocument
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    doc, new = _new_direct_document()
+    root = new.rootComponent
+    looks = {}
+    src_types = adsk.core.AppearanceSourceTypes
+
+    def dress(body, src, plain):
+        if not keep_colors:
+            return
+        try:
+            shown = _shown_body_appearance(src)
+            main = _design_appearance(new, shown, looks) if shown else None
+            if main:
+                body.appearance = main
+            if plain or src.faces.count != body.faces.count or src.faces.count > GUTTED_FACE_COLORS_MAX:
+                return
+            for i, face in enumerate(src.faces):
+                if face.appearanceSourceType in (src_types.FaceAppearanceSource,
+                                                 src_types.OverrideAppearanceSource):
+                    fa = _design_appearance(new, face.appearance, looks)
+                    if fa:
+                        body.faces.item(i).appearance = fa
+        except Exception:
+            pass
+
+    def give_up():
+        _close_quietly(doc, home)
+        return None
+
+    progress.show(CMD_NAME, 'Copying part %v of %m into a new design', 0, max(1, len(sources)))
+    copied = 0
+    for i, src in enumerate(sources):
+        progress.progressValue = i
+        adsk.doEvents()
+        if progress.wasCancelled:
+            return give_up()
+        started = time.perf_counter()
+        plain = i in blocks
+        tmp = _block_for(tbm, src) if plain else _root_space_copy(tbm, src)
+        body = root.bRepBodies.add(tmp) if tmp is not None else None
+        if body:
+            copied += 1
+            body.name = f'{base_name} gutted {copied}'
+            dress(body, src, plain)
+        else:
+            _log(f'Gutted: could not copy "{_body_label(src)}"')
+        took = time.perf_counter() - started
+        if took > 5:
+            _log(f'Gutted: copying "{_body_label(src)}" took {took:.0f} s ({_describe_body(src)})')
+
+    com = None
+    if com_point:
+        try:
+            com = _add_com_point_direct(root, com_point)
+            if com:
+                com.name = COM_POINT_NAME
+        except Exception:
+            com = None
+    return doc, new, com is not None, copied
+
+
+def _run_gutted(design, detail, keep_colors, add_com, heavy_action=HEAVY_KEEP, manual_mass=None):
+    """Assembly mode, Gutted: keep only the parts seen from outside. Summary, or None if cancelled.
+
+    heavy_action: one of HEAVY_CHOICES, for parts with geometry that bloats a STEP (threads etc).
+    """
+    ui = _app().userInterface
+    timings = _Timings()
+    _log(f'Gutted | detail: {detail} | colors: {keep_colors} | '
+         f'center of mass: {add_com} | heavy parts: {heavy_action}')
+    bodies, hidden, non_solid = _collect_bodies(design)
+    if not bodies:
+        raise PetrifyError('No visible solid bodies found in this design.')
+    _log(f'{len(bodies)} visible solid bodies ({hidden} hidden, {non_solid} non-solid ignored)')
+    with timings.phase('Mass'):
+        model_mass, com_point, _odd = _mass_properties(bodies)
+    if not add_com:
+        com_point = None
+    target_mass = manual_mass if manual_mass is not None else model_mass
+    if target_mass <= 0:
+        raise PetrifyError('The visible bodies have zero total mass; set the mass manually.')
+
+    triangles = []
+    seen = _gutted_visible(bodies, detail, timings, triangles)
+    if seen is None:
+        return None
+    order = sorted(seen)
+    outside = [bodies[i] for i in order]
+    _log(f'Gutted: {len(outside)} of {len(bodies)} bodies can be seen from outside')
+    if not outside:
+        raise PetrifyError('No part could be seen from outside. Nothing was changed.')
+
+    base_name = _base_name(design)
+    progress = ui.createProgressDialog()
+    progress.isCancelButtonShown = True
+    heavy = {}
+    try:
+        if heavy_action != HEAVY_KEEP:
+            with timings.phase('Heavy parts'):
+                heavy = _find_heavy(outside, [triangles[i] if i < len(triangles) else 0 for i in order],
+                                    progress)
+            if heavy is None:
+                return None
+            if heavy_action == HEAVY_DROP:
+                outside = [b for k, b in enumerate(outside) if k not in heavy]
+                blocks = set()
+            else:
+                blocks = set(heavy)
+        else:
+            blocks = set()
+        if not outside:
+            raise PetrifyError('Every outside part is heavy and would be left out. Nothing was changed.')
+        with timings.phase('Copy'):
+            made = _create_gutted_document(outside, base_name, keep_colors, com_point, progress, blocks)
+    finally:
+        progress.hide()
+    if made is None:
+        return None
+    doc, new, has_com, copied = made
+    root = new.rootComponent
+    _log('Setting material and mass')
+    with timings.phase('Material'):
+        material = _material_copy(new, f'{base_name} gutted material', None)
+        mass = _tune_density(
+            material, lambda m: setattr(root, 'material', m),
+            lambda: root.getPhysicalProperties(adsk.fusion.CalculationAccuracy.MediumCalculationAccuracy).mass,
+            target_mass)
+    first = (f'Made a new design with the {copied} outside parts of "{base_name}". It is open and '
+             f'not saved yet: save it, or export it (File > Export, STEP). Your design is unchanged.')
+
+    lines = [first, '',
+             f'Parts kept (seen from outside): {copied} of {len(bodies)}',
+             f'Left out as internal: {len(bodies) - len(seen)}',
+             f'Original mass: {model_mass:.6g} kg',
+             f'Gutted mass: {mass:.6g} kg' + (' (set manually)' if manual_mass is not None else ''),
+             f'Material "{material.name}": {_density_g_cm3(mass, root.bRepBodies):.6g} g/cm³ '
+             f'(one material for all parts, tuned to the mass)']
+    if heavy:
+        counts = {}
+        for points, label in heavy.values():
+            n, p = counts.get(label, (0, points))
+            counts[label] = (n + 1, p)
+        listed = sorted(counts.items(), key=lambda kv: -kv[1][0] * kv[1][1])
+        shown = '\n  '.join(f'{n} × {label} ({p:,} spline points each)' for label, (n, p) in listed[:10])
+        more = f'\n  …and {len(listed) - 10} more' if len(listed) > 10 else ''
+        verb = 'replaced with plain blocks' if heavy_action == HEAVY_BLOCK else 'left out'
+        lines.append(f'Heavy parts (modelled threads, dense vendor geometry) {verb}: '
+                     f'{len(heavy)}\n  {shown}{more}')
+    if com_point and has_com:
+        lines.append(f'Center of mass of the whole model (mm): {com_point.x * 10:.3f}, '
+                     f'{com_point.y * 10:.3f}, {com_point.z * 10:.3f}')
+    notes = []
+    if copied < len(outside):
+        notes.append(f'{len(outside) - copied} outside parts could not be copied (see the log).')
+    if heavy_action == HEAVY_KEEP:
+        notes.append(f'Heavy parts were kept as they are. If the STEP comes out very large (modelled '
+                     f'threads and the like), run again with Heavy parts: "{HEAVY_BLOCK}".')
+    if hidden:
+        notes.append(f'{hidden} hidden bodies were ignored; they neither show nor hide anything.')
+    if non_solid:
+        notes.append(f'{non_solid} surface/open bodies were ignored.')
+    notes.append('Inside parts that show through vents or openings count as outside and are kept.')
+    _record_history({
+        'date': time.strftime('%Y-%m-%d %H:%M'), 'design': base_name, 'mode': 'gutted',
+        'detail': detail, 'bodies': len(bodies), 'kept': copied,
+        'mesh_s': round(timings.seconds('Meshing'), 1), 'render_s': round(timings.seconds('Visibility'), 1),
         'total_s': round(timings.total(), 1)})
     return _finish_summary(lines, notes, timings)
 
@@ -2060,7 +2539,7 @@ def _active_design():
 
 HISTORY_FILE = os.path.join(LOG_DIR, 'timing history.json')
 HISTORY_KEEP = 30
-# Seeds, until this computer has run each mode (PDS REBUILD, 5,782 bodies, 2026-12-15).
+# Seeds, until this computer has run each mode (a 5,782-body assembly, 2026-12-15).
 SEED_UNION_S_PER_FACE = 0.004
 SEED_UNITE_SHARE = {'sealed': 1.0, 'envelope': 0.6, 'skin': 0.1}
 SAMPLE_RAYS = 3
@@ -2204,6 +2683,48 @@ def _manual_selected(inputs):
     return bool(group and group.selectedItem and group.selectedItem.name == MASS_MANUAL)
 
 
+def _gutted_selected(inputs):
+    fill = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_FILL))
+    return bool(fill and fill.selectedItem and fill.selectedItem.name == FILL_GUTTED)
+
+
+def _gutted_estimate_text():
+    stats = _dialog_stats
+    if not stats:
+        return ''
+    seconds = stats['bodies'] * GUTTED_SECONDS_PER_BODY + 40
+    return (f'<b>Estimated time: about {_format_estimate(seconds)}</b> (no union: the parts seen '
+            'from outside are copied as they are).')
+
+
+def _apply_fill_choice(inputs):
+    """Enable the inputs that apply to the chosen Fill, and refresh the estimate."""
+    envelope = _envelope_selected(inputs)
+    gutted = _gutted_selected(inputs)
+    assembly = inputs.itemById(INPUT_COM).isEnabled      # enabled exactly when not single-body
+    inputs.itemById(INPUT_DETAIL).isEnabled = envelope or gutted
+    inputs.itemById(INPUT_WALL).isEnabled = envelope
+    skin = inputs.itemById(INPUT_SKIN)
+    if skin:
+        skin.isEnabled = envelope and assembly
+    heavy = inputs.itemById(INPUT_HEAVY)
+    if heavy:
+        heavy.isEnabled = gutted and assembly
+    new_design = inputs.itemById(INPUT_NEW_DESIGN)
+    if new_design:
+        new_design.isEnabled = assembly and not gutted     # Gutted always makes a new design
+    box = adsk.core.TextBoxCommandInput.cast(inputs.itemById(INPUT_ESTIMATE))
+    if box and _dialog_stats:
+        if gutted:
+            box.formattedText = _gutted_estimate_text()
+        else:
+            detail = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_DETAIL))
+            skin = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_SKIN))
+            box.formattedText = _estimate_text(
+                envelope, detail.selectedItem.name if detail.selectedItem else DETAIL_COARSE,
+                bool(skin and skin.value))
+
+
 def _envelope_selected(inputs):
     fill = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_FILL))
     return bool(fill and fill.selectedItem and fill.selectedItem.name == FILL_ENVELOPE)
@@ -2211,10 +2732,9 @@ def _envelope_selected(inputs):
 
 def _read_options(inputs):
     """Dialog values as (add_com, envelope, detail, wall_cm, manual_mass_kg_or_None, keep_colors,
-    flatten, skin_only)."""
+    skin_only, new_design)."""
     add_com = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COM)).value
     keep_colors = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_COLORS)).value
-    flatten = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_FLATTEN)).value
     envelope = _envelope_selected(inputs)
     detail_input = adsk.core.DropDownCommandInput.cast(inputs.itemById(INPUT_DETAIL))
     detail = detail_input.selectedItem.name if detail_input.selectedItem else DETAIL_COARSE
@@ -2223,7 +2743,8 @@ def _read_options(inputs):
     if _manual_selected(inputs):
         manual_mass = adsk.core.ValueCommandInput.cast(inputs.itemById(INPUT_MASS)).value
     skin_only = envelope and adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_SKIN)).value
-    return add_com, envelope, detail, wall, manual_mass, keep_colors, flatten, skin_only
+    new_design = adsk.core.BoolValueCommandInput.cast(inputs.itemById(INPUT_NEW_DESIGN)).value
+    return add_com, envelope, detail, wall, manual_mass, keep_colors, skin_only, new_design
 
 
 class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
@@ -2234,8 +2755,10 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
         ui = _app().userInterface
         log_line = ''
         try:
-            add_com, envelope, detail, wall, manual_mass, keep_colors, flatten, skin_only = \
+            add_com, envelope, detail, wall, manual_mass, keep_colors, skin_only, new_design = \
                 _read_options(args.command.commandInputs)
+            gutted = _gutted_selected(args.command.commandInputs)
+            _last_options['gutted'] = gutted
             _last_options['envelope'] = envelope
             _last_options['detail'] = detail
             _last_options['wall'] = wall
@@ -2249,15 +2772,27 @@ class PetrifyExecuteHandler(adsk.core.CommandEventHandler):
                 if not design:
                     raise PetrifyError('Open a design (model or assembly) first.')
                 single = _find_single_body(design)
-                if single:
+                if single and gutted:
+                    raise PetrifyError(f'{FILL_GUTTED} needs an assembly: there is only one '
+                                       'visible body here, so there is nothing inside to take out.')
+                if gutted:
+                    _last_options['add_com'] = add_com
+                    _last_options['colors'] = keep_colors
+                    heavy_input = adsk.core.DropDownCommandInput.cast(
+                        args.command.commandInputs.itemById(INPUT_HEAVY))
+                    heavy_action = (heavy_input.selectedItem.name
+                                    if heavy_input and heavy_input.selectedItem else HEAVY_KEEP)
+                    _save_setting('heavy', heavy_action)
+                    summary = _run_gutted(design, detail, keep_colors, add_com, heavy_action, manual_mass)
+                elif single:
                     summary = _run_refill(design, single, envelope, detail, wall, manual_mass)
                 else:
                     _last_options['add_com'] = add_com
                     _last_options['colors'] = keep_colors
                     _last_options['skin'] = skin_only
-                    _save_setting('flatten', flatten)
+                    _save_setting('new_design', new_design)
                     summary = _run_petrify(design, add_com, envelope, detail, wall,
-                                           manual_mass, keep_colors, flatten, skin_only)
+                                           manual_mass, keep_colors, skin_only, new_design)
                 if summary is None:
                     _log('Cancelled by user; changes rolled back.')
 
@@ -2285,13 +2820,10 @@ class PetrifyInputChangedHandler(adsk.core.InputChangedEventHandler):
             if args.input.id == INPUT_MASS_SOURCE:
                 inputs.itemById(INPUT_MASS).isEnabled = _manual_selected(inputs)
             elif args.input.id == INPUT_FILL:
-                envelope = _envelope_selected(inputs)
-                inputs.itemById(INPUT_DETAIL).isEnabled = envelope
-                inputs.itemById(INPUT_WALL).isEnabled = envelope
-                skin = inputs.itemById(INPUT_SKIN)
-                if skin:
-                    # "Copy center of mass" is enabled exactly when this isn't single-body mode.
-                    skin.isEnabled = envelope and inputs.itemById(INPUT_COM).isEnabled
+                _apply_fill_choice(inputs)
+                return
+            if _gutted_selected(inputs):
+                return
             if args.input.id in (INPUT_FILL, INPUT_DETAIL, INPUT_SKIN):
                 box = adsk.core.TextBoxCommandInput.cast(inputs.itemById(INPUT_ESTIMATE))
                 if box and _dialog_stats:
@@ -2339,15 +2871,23 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
 
             fill = inputs.addDropDownCommandInput(
                 INPUT_FILL, 'Fill', adsk.core.DropDownStyles.TextListDropDownStyle)
-            fill.listItems.add(FILL_SEALED, not _last_options['envelope'])
-            fill.listItems.add(FILL_ENVELOPE, _last_options['envelope'])
+            gutted_first = _last_options['gutted'] and not single
+            fill.listItems.add(FILL_SEALED, not _last_options['envelope'] and not gutted_first)
+            fill.listItems.add(FILL_ENVELOPE, _last_options['envelope'] and not gutted_first)
+            fill.listItems.add(FILL_GUTTED, gutted_first)
             fill.tooltip = 'What to fill inside the petrified body.'
             fill.tooltipDescription = (
                 f'{FILL_SEALED}: fills only cavities that are completely closed off. '
                 'Any gap or clearance to the outside leaves the inside hollow.<br><br>'
                 f'{FILL_ENVELOPE}: fills everything more than one wall thickness inside '
                 'the outer skin, even with small gaps. Holes and pockets shallower than '
-                'the wall thickness stay open. Slower.')
+                'the wall thickness stay open. Slower.<br><br>'
+                f'{FILL_GUTTED}: no union and no fill. Only the parts that can be seen from '
+                'outside are kept, copied as they are with their own colors (one material, tuned to the mass); '
+                'everything inside is left out. Parts showing through vents or openings are '
+                'kept. The result is a new, unsaved design; yours is not changed. Minutes instead of hours on big assemblies: use it for a customer STEP '
+                'with no internals. Detail sets how small a visible part can be and still be '
+                'found.')
 
             wall = inputs.addValueInput(INPUT_WALL, 'Wall thickness', 'mm',
                                         adsk.core.ValueInput.createByReal(_last_options['wall']))
@@ -2371,6 +2911,25 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
                 '<br><br>Each step up is about 4x the rays and time. The fill reaches '
                 'the walls at any setting; finer detail only follows smaller features '
                 '(e.g. gaps between protruding parts) more closely.')
+
+            heavy_choice = _load_settings().get('heavy', HEAVY_BLOCK)
+            if heavy_choice not in HEAVY_CHOICES:
+                heavy_choice = HEAVY_BLOCK
+            heavy = inputs.addDropDownCommandInput(
+                INPUT_HEAVY, 'Heavy parts', adsk.core.DropDownStyles.TextListDropDownStyle)
+            for choice in HEAVY_CHOICES:
+                heavy.listItems.add(choice, choice == heavy_choice)
+            heavy.isEnabled = gutted_first
+            heavy.tooltip = 'Gutted only: parts whose geometry would bloat the STEP file.'
+            heavy.tooltipDescription = (
+                'Modelled threads, knurling and dense vendor models can make a STEP file hundreds of '
+                'MB and slow to open, for parts nobody needs in detail. Petrify finds parts with far '
+                'more spline geometry than their size warrants (a threaded M6 screw is typical; a '
+                'connector housing usually is not).<br><br>'
+                f'{HEAVY_KEEP}: copy them anyway.<br>'
+                f'{HEAVY_BLOCK}: a plain block of the same size, place and color.<br>'
+                f'{HEAVY_DROP}: no trace of them.<br><br>'
+                'The summary lists every part treated this way. Remembered.')
 
             skin = inputs.addBoolValueInput(INPUT_SKIN, 'Skin only (faster)', True, '',
                                             _last_options['skin'] and not single)
@@ -2404,15 +2963,16 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
                 'came from. Filled cavities and envelope faces take the most common one. '
                 'Adds a few seconds on large assemblies.')
 
-            flatten = inputs.addBoolValueInput(INPUT_FLATTEN, FLATTEN_LABEL, True, '',
-                                               bool(_load_settings().get('flatten')) and not single)
-            flatten.isEnabled = not single
-            flatten.tooltip = 'Leave only the petrified body, in the root component, with no history.'
-            flatten.tooltipDescription = (
-                'After petrifying, deletes all source components, root bodies, joints, sketches '
-                'and construction geometry, moves the petrified body into the root component '
-                'and clears the timeline. The design becomes a single-body part.<br><br>'
-                'One Undo restores everything. This choice is remembered.')
+            new_design = inputs.addBoolValueInput(INPUT_NEW_DESIGN, 'Put the result in a new design',
+                                                  True, '', _load_settings().get('new_design', True) is not False
+                                                  and not single)
+            new_design.isEnabled = not single
+            new_design.tooltip = 'Recommended for larger assemblies.'
+            new_design.tooltipDescription = (
+                'The petrified body goes into a new, unsaved design, ready to save or export as '
+                'STEP; your design is not changed.<br><br>'
+                'Off: it goes into a new component in this design. On a large assembly that is '
+                'much slower, because Fusion recomputes the design. This choice is remembered.')
 
             manual = _last_options['manual']
             source = inputs.addRadioButtonGroupCommandInput(INPUT_MASS_SOURCE, 'Mass')
@@ -2440,6 +3000,8 @@ class PetrifyCreatedHandler(adsk.core.CommandCreatedEventHandler):
             info += ('<br><b>If Fusion freezes, restart it and run Petrify again</b> '
                      '(save first). The part that caused the freeze is skipped next time.')
             inputs.addTextBoxCommandInput(INPUT_INFO, '', info, 4, True)
+            if gutted_first:
+                _apply_fill_choice(inputs)
 
             for event, handler in ((cmd.execute, PetrifyExecuteHandler()),
                                    (cmd.inputChanged, PetrifyInputChangedHandler()),

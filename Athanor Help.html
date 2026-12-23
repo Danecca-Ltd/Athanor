@@ -21,7 +21,7 @@
 <body>
 
 <h1>Athanor</h1>
-<p class="sub">Assembly tools for Autodesk Fusion &mdash; version 1.2.0 &mdash; Danecca Ltd</p>
+<p class="sub">Assembly tools for Autodesk Fusion &mdash; version 1.3.0 &mdash; Danecca Ltd</p>
 
 <p>Athanor adds six tools to Fusion's Design workspace: <b>Petrify</b>, <b>Say Mass</b>,
 <b>Supplant</b>, <b>Proliferate</b>, <b>Groma</b> and <b>Raise As Fastener</b>. They are for heavy, repetitive
@@ -57,7 +57,7 @@ geometry and turning your own parts into fasteners.</p>
 <h2>Petrify</h2>
 <p class="where">Solid &gt; Modify &gt; Petrify</p>
 <p>Turns the visible assembly into a single solid body that keeps its outside shape and weight.
-Your original design is left unchanged (unless you tick <b>Delete source bodies and clear timeline</b>), and the whole run is one undo step.</p>
+With <b>Put the result in a new design</b> ticked (the default) your design is left unchanged; otherwise the result is a new component in it and the whole run is one undo step.</p>
 <h3>How to use</h3>
 <ol>
   <li>Show the bodies you want included and hide anything you don't.</li>
@@ -68,6 +68,12 @@ Your original design is left unchanged (unless you tick <b>Delete source bodies 
       <li><b>Envelope (fill all internals)</b> also fills spaces enclosed along X, Y and Z, even if they are open to the outside, for a simpler block-like shape.
           The <b>Detail</b> and <b>Wall thickness</b> settings control how fine the envelope is.
           Parts that lie wholly inside the fill are skipped, which saves a lot of time on big assemblies.</li>
+      <li><b>Gutted (outside parts only)</b> doesn't make one body at all: it keeps the parts that can be seen from outside,
+          copied as they are with their colors, and leaves everything inside out. Made for a STEP for a customer with no
+          internals; minutes even on assemblies with thousands of parts. <b>Detail</b> sets how small a part can be and still
+          count as seen. <b>Heavy parts</b> decides what happens to parts with modelled threads or dense vendor geometry, which
+          make a STEP huge: keep them, replace them with plain blocks, or leave them out. The result always goes into a new
+          design, with one material tuned to the mass. Parts that show through vents or openings count as outside.</li>
     </ul>
   </li>
   <li>For a very large assembly, tick <b>Skin only (faster)</b> (Envelope only). Only the parts the envelope sees from
@@ -77,10 +83,10 @@ Your original design is left unchanged (unless you tick <b>Delete source bodies 
   <li>Leave <b>Keep colors</b> ticked to give each face of the result the color of the part it came from.
       Filled cavities and envelope faces take the most common color.</li>
   <li>Optionally tick <b>Copy center of mass</b> to add a <i>Center of mass</i> construction point.</li>
-  <li>Optionally tick <b>Delete source bodies and clear timeline</b>. After petrifying, the design becomes the petrified
-      body alone: source components, joints, sketches and construction geometry are deleted, the body moves into the root
-      component and the timeline is cleared (Fusion keeps one Base Feature holding the geometry). One Undo restores the original assembly. Once ticked, the option stays ticked.</li>
-  <li>Click OK. The result is a new component, <i>&lt;name&gt; petrified</i>, with its own material
+  <li>Leave <b>Put the result in a new design</b> ticked (recommended for larger assemblies: adding the result to a big
+      assembly makes Fusion recompute it, which can take a long time). The result opens as a new, unsaved design, ready to
+      save or export as STEP. Untick it to get a new component in your design instead. The choice is remembered.</li>
+  <li>Click OK. The result is one body, <i>&lt;name&gt; petrified</i>, with its own material
       whose density is set so the body weighs exactly the target mass.</li>
 </ol>
 <p><b>Single-body mode:</b> if exactly one solid body is visible (for example a petrified body with
